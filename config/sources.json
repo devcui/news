@@ -1,0 +1,218 @@
+{
+  "timezone": "Asia/Shanghai",
+  "feeds": [
+    {
+      "id": "openai-news",
+      "name": "OpenAI News",
+      "url": "https://openai.com/news/rss.xml",
+      "lang": "en",
+      "kind": "lab",
+      "limit": 4,
+      "lookbackDays": 10,
+      "filter": "none"
+    },
+    {
+      "id": "deepmind",
+      "name": "Google DeepMind Blog",
+      "url": "https://deepmind.google/blog/rss.xml",
+      "lang": "en",
+      "kind": "lab",
+      "limit": 4,
+      "lookbackDays": 10,
+      "filter": "none"
+    },
+    {
+      "id": "hf-blog",
+      "name": "Hugging Face Blog",
+      "url": "https://huggingface.co/blog/feed.xml",
+      "lang": "en",
+      "kind": "lab",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "simon-willison",
+      "name": "Simon Willison's Weblog",
+      "url": "https://simonwillison.net/atom/everything/",
+      "lang": "en",
+      "kind": "blog",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "ai"
+    },
+    {
+      "id": "mit-tech-review-ai",
+      "name": "MIT Technology Review AI",
+      "url": "https://www.technologyreview.com/topic/artificial-intelligence/feed",
+      "lang": "en",
+      "kind": "media",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "verge-ai",
+      "name": "The Verge AI",
+      "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+      "lang": "en",
+      "kind": "media",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "ars-ai",
+      "name": "Ars Technica AI",
+      "url": "https://arstechnica.com/ai/feed/",
+      "lang": "en",
+      "kind": "media",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "techcrunch-ai",
+      "name": "TechCrunch AI",
+      "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
+      "lang": "en",
+      "kind": "media",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "import-ai",
+      "name": "Import AI",
+      "url": "https://importai.substack.com/feed",
+      "lang": "en",
+      "kind": "newsletter",
+      "limit": 2,
+      "lookbackDays": 14,
+      "filter": "none"
+    },
+    {
+      "id": "lesswrong",
+      "name": "LessWrong",
+      "url": "https://www.lesswrong.com/feed.xml",
+      "lang": "en",
+      "kind": "forum",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "ai"
+    },
+    {
+      "id": "alignment-forum",
+      "name": "AI Alignment Forum",
+      "url": "https://www.alignmentforum.org/feed.xml",
+      "lang": "en",
+      "kind": "forum",
+      "limit": 3,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "devto-ai",
+      "name": "DEV Community AI",
+      "url": "https://dev.to/feed/tag/ai",
+      "lang": "en",
+      "kind": "forum",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "qbitai",
+      "name": "量子位",
+      "url": "https://www.qbitai.com/feed",
+      "lang": "zh",
+      "kind": "media",
+      "limit": 8,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "v2ex",
+      "name": "V2EX",
+      "url": "https://www.v2ex.com/index.xml",
+      "lang": "zh",
+      "kind": "forum",
+      "limit": 6,
+      "lookbackDays": 7,
+      "filter": "ai"
+    },
+    {
+      "id": "sspai",
+      "name": "少数派",
+      "url": "https://sspai.com/feed",
+      "lang": "zh",
+      "kind": "blog",
+      "limit": 4,
+      "lookbackDays": 14,
+      "filter": "ai"
+    },
+    {
+      "id": "zenn-ai",
+      "name": "Zenn AI トピック",
+      "url": "https://zenn.dev/topics/ai/feed",
+      "lang": "ja",
+      "kind": "forum",
+      "limit": 8,
+      "lookbackDays": 7,
+      "filter": "none"
+    },
+    {
+      "id": "hatena-it",
+      "name": "はてなブックマーク IT",
+      "url": "https://b.hatena.ne.jp/hotentry/it.rss",
+      "lang": "ja",
+      "kind": "forum",
+      "limit": 5,
+      "lookbackDays": 4,
+      "filter": "ai"
+    },
+    {
+      "id": "publickey",
+      "name": "Publickey",
+      "url": "https://www.publickey1.jp/atom.xml",
+      "lang": "ja",
+      "kind": "media",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "ai"
+    },
+    {
+      "id": "geeknews",
+      "name": "GeekNews",
+      "url": "https://news.hada.io/rss/news",
+      "lang": "ko",
+      "kind": "forum",
+      "limit": 6,
+      "lookbackDays": 5,
+      "filter": "ai"
+    },
+    {
+      "id": "byline",
+      "name": "Byline Network",
+      "url": "https://byline.network/feed/",
+      "lang": "ko",
+      "kind": "media",
+      "limit": 4,
+      "lookbackDays": 7,
+      "filter": "ai"
+    }
+  ],
+  "limits": {
+    "hn": 10,
+    "hnHours": 48,
+    "hnMinPoints": 30,
+    "qiita": 8,
+    "githubTrending": 20,
+    "githubSearch": 25,
+    "githubSearchDays": 7,
+    "githubTop": 20,
+    "hfPapers": 12,
+    "hfDates": 3,
+    "arxiv": 12
+  }
+}

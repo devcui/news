@@ -1,0 +1,29 @@
+{
+  "name": "ai-news-daily",
+  "version": "1.0.0",
+  "description": "每天自动抓取 AI 新闻、GitHub 项目与论文，并通过 DSH 生成中文日报",
+  "scripts": {
+    "collect": "node scripts/collect.mjs",
+    "summarize": "node scripts/summarize.mjs",
+    "validate": "node scripts/validate.mjs",
+    "commit-state": "node scripts/commit-state.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/devcui/news.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/devcui/news/issues"
+  },
+  "homepage": "https://github.com/devcui/news#readme",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.4.0-rc.2",
+    "cheerio": "^1.2.0",
+    "fast-xml-parser": "^5.12.2"
+  }
+}

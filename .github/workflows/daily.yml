@@ -1,0 +1,129 @@
+name: Daily AI News
+
+on:
+  schedule:
+    # 16:00 UTC = 00:00 Asia/Shanghai on the next calendar day.
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-daily-news
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    name: Generate daily AI news report
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Compute report date (Asia/Shanghai)
+        run: |
+          REPORT_DATE="$(TZ=Asia/Shanghai date +%F)"
+          echo "REPORT_DATE=${REPORT_DATE}" >> "$GITHUB_ENV"
+          echo "Report date: ${REPORT_DATE}"
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Check whether today's report already exists
+        id: existing
+        run: |
+          REPORT_FILE="${REPORT_DATE//-/_}.md"
+          if [ -f "$REPORT_FILE" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Report ${REPORT_FILE} already exists; skipping collection, generation, validation and commit."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node.js 24
+        if: steps.existing.outputs.exists != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.existing.outputs.exists != 'true'
+        run: npm ci
+
+      - name: Collect candidates
+        if: steps.existing.outputs.exists != 'true'
+        run: npm run collect
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summarize with DSH
+        if: steps.existing.outputs.exists != 'true'
+        run: npm run summarize
+        # The script's own DSH timeout is 15 minutes; give it one extra minute
+        # to stop the child process and save diagnostics before this step is killed.
+        timeout-minutes: 16
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
+
+      - name: Validate report
+        if: steps.existing.outputs.exists != 'true'
+        run: npm run validate
+
+      - name: Update dedupe state
+        if: steps.existing.outputs.exists != 'true'
+        run: npm run commit-state
+
+      - name: Commit and push report and state
+        if: steps.existing.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          REPORT_FILE="${REPORT_DATE//-/_}.md"
+          if [ ! -f "$REPORT_FILE" ]; then
+            echo "::error::Expected report file $REPORT_FILE was not generated."
+            exit 1
+          fi
+          if [ ! -f state/seen.json ]; then
+            echo "::error::Expected dedupe state state/seen.json was not written."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- "$REPORT_FILE" state/seen.json
+          if git diff --cached --quiet; then
+            echo "No report or state changes to commit; nothing to push."
+            exit 0
+          fi
+
+          git commit -m "chore: publish AI daily report ${REPORT_DATE}"
+
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
+              echo "Published ${REPORT_FILE} and state/seen.json to main."
+              exit 0
+            fi
+            echo "Push attempt ${attempt} failed; retrying..."
+            sleep 5
+          done
+
+          echo "::error::Failed to push report and state to main."
+          exit 1
+
+      - name: Upload diagnostics on failure
+        if: failure() && steps.existing.outputs.exists != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-debug-${{ github.run_id }}
+          path: |
+            raw/${{ env.REPORT_DATE }}/raw.json
+            raw/${{ env.REPORT_DATE }}/digest.md
+            raw/${{ env.REPORT_DATE }}/model-output.md
+            raw/${{ env.REPORT_DATE }}/dsh-stderr.log
+          if-no-files-found: ignore
+          retention-days: 7

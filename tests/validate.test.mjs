@@ -422,6 +422,14 @@ test('正文质量启发式：过短、缺正文、无句末标点、英文标�
   expectError(fixture, taggedTitle, /标题不得带分类\/话题标签/);
 });
 
+test('正文以井号话题标签开头（如 #DeClaude）仍按正文解析', () => {
+  const fixture = smallFixture();
+  const hashTagBody =
+    '#DeClaude 话题在周末持续升温，开发者围绕桌面端设备检查与订阅迁移展开讨论，相关帖子在技术社区获得大量关注。';
+  fixture.report = fixture.report.replace(PAPER_BODY, hashTagBody);
+  assertValid(fixture);
+});
+
 test('结构：表格、额外 H2/H3、分组小标题、旧板块名、代码块都不被容忍', () => {
   const fixture = smallFixture();
   const table = fixture.report.replace(

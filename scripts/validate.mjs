@@ -843,7 +843,7 @@ export function validateReport(reportText, options = {}) {
       if (current) current.contentLines.push(item);
       continue;
     }
-    if (trimmed.startsWith('#')) {
+    if (headingMatch(line)) {
       // Already reported by heading rules; do not let a heading count as body.
       continue;
     }

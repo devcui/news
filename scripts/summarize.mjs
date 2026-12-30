@@ -10,6 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { buildSafeEnv, redactSecrets } from './lib/child-env.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TIMEOUT_MS = Number.parseInt(process.env.DSH_TIMEOUT_MS || '', 10) || 13 * 60 * 1000;
@@ -471,9 +472,11 @@ async function main() {
   const mainPrompt = buildMainPrompt({ date, raw, adapterSkill: adapterMarkdown, sepiaSkill });
   const vulnPrompt = buildVulnPrompt({ date, vulns, adapterSkill: adapterMarkdown, sepiaSkill });
 
-  const childEnv = { ...process.env };
-  if (!childEnv.DEEPSEEK_API_KEY && childEnv.DSH_TOKEN) childEnv.DEEPSEEK_API_KEY = childEnv.DSH_TOKEN;
-  if (!childEnv.DEEPSEEK_API_KEY) {
+  // Only pass the credential DSH needs; GitHub/NVD/other job tokens stay out of
+  // both DSH and any tool it might invoke. Stderr is redacted before logging.
+  const apiKey = process.env.DEEPSEEK_API_KEY || process.env.DSH_TOKEN || '';
+  const childEnv = buildSafeEnv(process.env, { DEEPSEEK_API_KEY: apiKey, PYTHONIOENCODING: 'utf-8' });
+  if (!apiKey) {
     console.warn('[summarize] 提示：当前环境没有 DEEPSEEK_API_KEY（或在 .env 中配置），DSH 可能因缺少凭据失败。');
   }
 
@@ -490,9 +493,10 @@ async function main() {
 
   const mainResult = await runDsh(mainPrompt, childEnv, '主清单');
   await fs.writeFile(path.join(rawDir, 'model-output-main.md'), mainResult.stdout || '', 'utf8');
-  await fs.writeFile(path.join(rawDir, 'dsh-stderr-main.log'), mainResult.stderr || '', 'utf8');
+  const redactedMainStderr = redactSecrets(mainResult.stderr || '', [apiKey]);
+  await fs.writeFile(path.join(rawDir, 'dsh-stderr-main.log'), redactedMainStderr, 'utf8');
   if (mainResult.code !== 0) {
-    const tail = (mainResult.stderr || '').trim().slice(-2500);
+    const tail = redactedMainStderr.trim().slice(-2500);
     throw new Error(`主清单 DSH 退出码 ${mainResult.code}${mainResult.signal ? `（信号 ${mainResult.signal}）` : ''}。stderr 末尾：\n${tail || '（空）'}`);
   }
   let mainReport = cleanModelOutput(mainResult.stdout);
@@ -506,9 +510,10 @@ async function main() {
   console.log(`[summarize] ${date}: 主清单完成（${mainReport.length} 字符），开始生成漏洞部分`);
   const vulnResult = await runDsh(vulnPrompt, childEnv, '漏洞情报');
   await fs.writeFile(path.join(rawDir, 'model-output-vulns.md'), vulnResult.stdout || '', 'utf8');
-  await fs.writeFile(path.join(rawDir, 'dsh-stderr-vulns.log'), vulnResult.stderr || '', 'utf8');
+  const redactedVulnStderr = redactSecrets(vulnResult.stderr || '', [apiKey]);
+  await fs.writeFile(path.join(rawDir, 'dsh-stderr-vulns.log'), redactedVulnStderr, 'utf8');
   if (vulnResult.code !== 0) {
-    const tail = (vulnResult.stderr || '').trim().slice(-2500);
+    const tail = redactedVulnStderr.trim().slice(-2500);
     throw new Error(`漏洞 DSH 退出码 ${vulnResult.code}${vulnResult.signal ? `（信号 ${vulnResult.signal}）` : ''}。stderr 末尾：\n${tail || '（空）'}`);
   }
   const vulnReport = cleanModelOutput(vulnResult.stdout);

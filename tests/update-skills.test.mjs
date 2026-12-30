@@ -21,6 +21,7 @@ import {
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const UPDATE_SCRIPT = path.join(REPO_ROOT, 'scripts', 'update-skills.mjs');
+const CHILD_ENV_SCRIPT = path.join(REPO_ROOT, 'scripts', 'lib', 'child-env.mjs');
 const SKILL_NAME = 'news-aggregator-skill';
 const INSTALL_DIR = '.dsh/skills/news-aggregator-skill';
 const PROVENANCE_RELPATH = 'PROVENANCE.md';
@@ -35,6 +36,12 @@ const DEFAULT_INCLUDE = [
   'user_sources.opml.example',
 ];
 const DEFAULT_EXCLUDE = ['.agent', '.git', '.github', 'MISTAKES.md', 'implementation_plan.md'];
+
+async function copyProjectScripts(projectRoot) {
+  await fs.mkdir(path.join(projectRoot, 'scripts', 'lib'), { recursive: true });
+  await fs.copyFile(UPDATE_SCRIPT, path.join(projectRoot, 'scripts', 'update-skills.mjs'));
+  await fs.copyFile(CHILD_ENV_SCRIPT, path.join(projectRoot, 'scripts', 'lib', 'child-env.mjs'));
+}
 
 const V1_FILES = {
   '.gitignore': '__pycache__/\nreports/\n',
@@ -164,8 +171,7 @@ function buildLock({ repo, commit, include = DEFAULT_INCLUDE, version = LOCK_VER
 
 async function createProject(tmp, { lock, installFiles, provenanceCommit }) {
   const projectRoot = path.join(tmp, 'project');
-  await fs.mkdir(path.join(projectRoot, 'scripts'), { recursive: true });
-  await fs.copyFile(UPDATE_SCRIPT, path.join(projectRoot, 'scripts', 'update-skills.mjs'));
+  await copyProjectScripts(projectRoot);
   await fs.writeFile(path.join(projectRoot, LOCK_FILE_NAME), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
   const installDir = path.join(projectRoot, ...INSTALL_DIR.split('/'));
   await fs.mkdir(installDir, { recursive: true });
@@ -252,7 +258,7 @@ test('已提交的 lock 为多技能 v2 格式，三个安装目录均包含归�
   assert.equal(LOCK_VERSION, 2);
   assert.deepEqual(
     lock.skills.map((skill) => skill.name),
-    ['news-aggregator-skill', 'dailypaper-skills', 'sepia'],
+    ['news-aggregator-skill', 'dailypaper-skills', 'sepia', 'classify-speech', 'sensitive-lexicon'],
   );
 
   const [news, daily, sepia] = lock.skills;
@@ -292,7 +298,7 @@ test('已提交的 lock 为多技能 v2 格式，三个安装目录均包含归�
   assert.equal(sepia.license.licenseFile, 'LICENSE');
 
   for (const skill of lock.skills) {
-    assert.equal(skill.branch, 'main');
+    assert.ok(['main', 'master'].includes(skill.branch), `${skill.name} branch 无效`);
     assert.match(skill.commit, /^[0-9a-f]{40}$/);
     assert.ok(skill.purpose && skill.purpose.length > 0, `${skill.name} 缺少用途说明`);
     assert.ok(
@@ -508,8 +514,7 @@ test('本地安装目录不存在时从锁定版本更新为最新并创建目�
   const upstream = await createUpstreamRepo(tmp);
   const lock = buildLock({ repo: upstream.work, commit: upstream.commit1 });
   const projectRoot = path.join(tmp, 'project');
-  await fs.mkdir(path.join(projectRoot, 'scripts'), { recursive: true });
-  await fs.copyFile(UPDATE_SCRIPT, path.join(projectRoot, 'scripts', 'update-skills.mjs'));
+  await copyProjectScripts(projectRoot);
   await fs.writeFile(path.join(projectRoot, LOCK_FILE_NAME), `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
   const commit2 = await upstream.commitV2();
   const expectedCount = Object.keys(expectedV2ManagedFiles()).length;
@@ -683,8 +688,7 @@ test('多 entry：单个技能失败回退 pinned，其余技能继续更新；�
     purpose: '多技能同步测试',
   }));
   const projectRoot = path.join(tmp, 'project');
-  await fs.mkdir(path.join(projectRoot, 'scripts'), { recursive: true });
-  await fs.copyFile(UPDATE_SCRIPT, path.join(projectRoot, 'scripts', 'update-skills.mjs'));
+  await copyProjectScripts(projectRoot);
   await fs.writeFile(
     path.join(projectRoot, LOCK_FILE_NAME),
     `${JSON.stringify({ version: LOCK_VERSION, tool: TOOL_NAME, skills }, null, 2)}\n`,
@@ -792,8 +796,7 @@ test('安装目录缺失时按 pinned 提交引导安装且不改写 lock，第�
   await fs.mkdir(childTmp);
   const upstream = await createUpstreamRepo(tmp);
   const projectRoot = path.join(tmp, 'project');
-  await fs.mkdir(path.join(projectRoot, 'scripts'), { recursive: true });
-  await fs.copyFile(UPDATE_SCRIPT, path.join(projectRoot, 'scripts', 'update-skills.mjs'));
+  await copyProjectScripts(projectRoot);
   const lock = buildLock({ repo: upstream.work, commit: upstream.commit1 });
   const lockPath = path.join(projectRoot, LOCK_FILE_NAME);
   await fs.writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`, 'utf8');

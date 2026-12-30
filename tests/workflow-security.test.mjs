@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const workflowText = await fs.readFile(path.join(ROOT, '.github', 'workflows', 'daily.yml'), 'utf8');
+
+function jobs() {
+  const buildStart = workflowText.indexOf('\n  build:\n');
+  const publishStart = workflowText.indexOf('\n  publish:\n');
+  assert.ok(buildStart > 0 && publishStart > buildStart, 'workflow 应包含 build 与 publish 两个 job');
+  return {
+    build: workflowText.slice(buildStart, publishStart),
+    publish: workflowText.slice(publishStart),
+  };
+}
+
+function step(jobText, name) {
+  const marker = `      - name: ${name}\n`;
+  const start = jobText.indexOf(marker);
+  assert.ok(start >= 0, `找不到步骤：${name}`);
+  const rest = jobText.slice(start + marker.length);
+  const next = rest.search(/\n      - name: /);
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+test('workflow 拆分只读写内容的 build job 与只写发布的 publish job', () => {
+  const { build, publish } = jobs();
+  assert.match(workflowText, /^permissions:\n  contents: read$/m);
+  assert.match(build, /permissions:\n      contents: read/);
+  assert.match(publish, /permissions:\n      contents: write/);
+  assert.match(publish, /needs: build/);
+  assert.match(publish, /needs\.build\.result == 'success' && needs\.build\.outputs\.exists != 'true'/);
+  assert.equal((workflowText.match(/persist-credentials: false/g) || []).length, 2);
+  assert.equal((workflowText.match(/persist-credentials: true/g) || []).length, 0);
+  const syncStep = step(build, 'Sync latest third-party skills');
+  assert.doesNotMatch(syncStep, /GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY/);
+});
+
+test('workflow 审计步骤位于校验之后、索引和发布之前，且失败时阻断提交', () => {
+  const { build, publish } = jobs();
+  const order = ['Validate report', 'Audit report content', 'Update README report index', 'Update dedupe state', 'Upload publish bundle'];
+  const positions = order.map((name) => build.indexOf(`      - name: ${name}\n`));
+  assert.ok(positions.every((value) => value > 0), '步骤缺失');
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions, '步骤顺序不正确');
+  const audit = step(build, 'Audit report content');
+  assert.match(audit, /run: npm run audit/);
+  assert.match(audit, /DEEPSEEK_API_KEY: \$\{\{ secrets\.DSH_TOKEN \}\}/);
+  assert.doesNotMatch(audit, /GITHUB_TOKEN|NVD_API_KEY/);
+  assert.match(publish, /if: \$\{\{ needs\.build\.result == 'success' && needs\.build\.outputs\.exists != 'true' \}\}/);
+  assert.doesNotMatch(publish, /npm |node scripts\/|update-skills/);
+});
+
+test('发布 artifact 不携带 raw 调试材料，写 token 只出现在最终发布步骤', () => {
+  const { build, publish } = jobs();
+  const bundle = step(build, 'Upload publish bundle');
+  assert.match(bundle, /include-hidden-files: true/);
+  assert.match(bundle, /\.dsh\/skills/);
+  assert.match(bundle, /state\/seen\.json/);
+  assert.match(bundle, /state\/vuln-seen\.json/);
+  assert.doesNotMatch(bundle, /raw\//);
+  const diagnostics = step(build, 'Upload failure diagnostics');
+  assert.match(diagnostics, /audit\.json/);
+  assert.doesNotMatch(diagnostics, /audit-prompt|prompt-main|prompt-vulns|model-output|stderr/);
+  const publishStep = step(publish, 'Commit and push report, README, state, lockfile, and synced skills');
+  assert.equal((publish.match(/secrets\.GITHUB_TOKEN/g) || []).length, 1);
+  assert.match(publishStep, /trap 'git remote set-url origin/);
+  assert.match(publishStep, /x-access-token:\$\{GITHUB_TOKEN\}/);
+  const allSecrets = [...workflowText.matchAll(/secrets\.(GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY)/g)].map((match) => match[1]);
+  assert.deepEqual(allSecrets.sort(), ['DSH_TOKEN', 'DSH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_TOKEN', 'GITHUB_TOKEN', 'NVD_API_KEY'].sort());
+});

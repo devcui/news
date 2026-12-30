@@ -139,6 +139,78 @@
         "note": "上游仓库包含 MIT License 文本（LICENSE），规范技能的 SKILL.md 也标注 MIT；同步时一并保留 LICENSE 与 README.md。"
       },
       "purpose": "复用规范技能 skills/sepia/SKILL.md 的中文写作与审校原则作为日报成文的风格参考；保留上游的原始子目录层级（.dsh/skills/sepia/skills/sepia/SKILL.md），不运行上游脚本，也不安装多平台插件封装或其他入口技能。"
+    },
+    {
+      "name": "classify-speech",
+      "repo": "https://github.com/cyxm/classify-speech",
+      "branch": "master",
+      "commit": "a0d5ee8b6f74546a8225ea15dcc3507d71568d14",
+      "installDir": ".dsh/skills/classify-speech",
+      "include": [
+        "L0-index.md",
+        "L1-categories.md",
+        "L2-base-dimension.md",
+        "L2-history-dimension.md",
+        "L3-orthogonal.md",
+        "L4-judgment.md",
+        "README.md"
+      ],
+      "exclude": [
+        "examples"
+      ],
+      "preserve": [
+        {
+          "path": "PROVENANCE.md",
+          "replaceCommit": true
+        },
+        {
+          "path": "SKILL.md"
+        }
+      ],
+      "license": {
+        "spdx": "MIT",
+        "name": "MIT License",
+        "declaredIn": "README.md",
+        "licenseFile": null,
+        "note": "上游 README 标注 MIT License，但该提交没有独立 LICENSE 文件；同步时保留 README.md 以便核对。"
+      },
+      "purpose": "作为内容审计节点的审核规范：由 scripts/audit.mjs 读取 L0-L4 原文并结合词库候选命中，判断报告是否存在不该公开发布的内容。"
+    },
+    {
+      "name": "sensitive-lexicon",
+      "repo": "https://github.com/konsheng/Sensitive-lexicon",
+      "branch": "main",
+      "commit": "68a595fb24d31bd9f882c081b4252443a69ac57b",
+      "installDir": ".dsh/skills/sensitive-lexicon",
+      "include": [
+        "LICENSE",
+        "README.md",
+        "Vocabulary/暴恐词库.txt",
+        "Vocabulary/涉枪涉爆.txt",
+        "Vocabulary/色情词库.txt",
+        "Vocabulary/色情类型.txt",
+        "Vocabulary/反动词库.txt",
+        "Vocabulary/政治类型.txt",
+        "Vocabulary/贪腐词库.txt",
+        "Vocabulary/补充词库.txt",
+        "Vocabulary/广告类型.txt",
+        "Vocabulary/其他词库.txt",
+        "Vocabulary/新思想启蒙.txt",
+        "Vocabulary/民生词库.txt"
+      ],
+      "preserve": [
+        {
+          "path": "PROVENANCE.md",
+          "replaceCommit": true
+        }
+      ],
+      "license": {
+        "spdx": "MIT",
+        "name": "MIT License",
+        "declaredIn": "LICENSE",
+        "licenseFile": "LICENSE"
+      },
+      "purpose": "为内容审计提供候选敏感词表；只同步 12 个高风险类别的词库文件，扫描结果只作为审计模型的线索，不直接判定违规。"
     }
   ]
 }

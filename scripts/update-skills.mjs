@@ -3,9 +3,10 @@
 //
 // Only Node built-ins and git are used. The configured repos are public, so no
 // token is needed and GITHUB_TOKEN is intentionally neither read nor logged.
-// Existing proxies and credential helpers are inherited by git through the
-// process environment. Set STRICT_SKILL_SYNC=1 to turn sync failures into a
-// non-zero exit; otherwise failures warn and keep the committed pinned files.
+// Only an allowlisted process environment (plus git's terminal-prompt switch)
+// is handed to git, so repository tokens never reach sync child processes.
+// Set STRICT_SKILL_SYNC=1 to turn sync failures into a non-zero exit; otherwise
+// failures warn and keep the committed pinned files.
 
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -14,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { buildSafeEnv } from './lib/child-env.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -237,9 +239,10 @@ export function isStrictEnv(env = process.env) {
 /** Run git without a shell, with prompts disabled and errors redacted. */
 export async function runGitCommand(args, { cwd = os.tmpdir(), timeoutMs = CLONE_TIMEOUT_MS, env = process.env } = {}) {
   try {
+    const gitEnv = buildSafeEnv(env, { GIT_TERMINAL_PROMPT: '0' });
     const { stdout } = await execFileAsync('git', args, {
       cwd,
-      env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+      env: gitEnv,
       encoding: 'utf8',
       timeout: timeoutMs,
       maxBuffer: MAX_OUTPUT_BYTES,

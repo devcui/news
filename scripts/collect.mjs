@@ -17,6 +17,7 @@ import * as cheerio from 'cheerio';
 import { XMLParser } from 'fast-xml-parser';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
+import { buildSafeEnv } from './lib/child-env.mjs';
 import {
   createDeduper,
   itemHashes,
@@ -35,6 +36,13 @@ const ARTICLE_HEADERS = {
   Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
   'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7,ja;q=0.6,ko;q=0.5',
 };
+
+// Third-party skill scripts only get runtime essentials plus explicit inputs.
+// Job tokens (GITHUB_TOKEN / NVD_API_KEY) stay in this Node process and are
+// never handed to cclank, dailypaper or any other child process.
+function safeChildEnv(source, additions = {}) {
+  return buildSafeEnv(source, { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', ...additions });
+}
 
 const AI_KEYWORDS = [
   'AI',
@@ -540,7 +548,7 @@ async function fetchText(
 export function runProcess(command, args = [], options = {}) {
   const {
     cwd = ROOT,
-    env = process.env,
+    env = safeChildEnv(process.env),
     timeoutMs = 75_000,
     maxStdoutBytes = 32 * 1024 * 1024,
     maxStderrBytes = 4 * 1024 * 1024,
@@ -1565,7 +1573,7 @@ async function collectCclankSources(ctx) {
         command: ctx.python,
         args,
         cwd: ctx.root,
-        env: ctx.env,
+        env: ctx.childEnv,
         timeoutMs: Math.min(90_000, Math.max(60_000, spec.timeoutMs || ctx.limits.cclankTimeoutMs || 75_000)),
       };
       const evaluate = (result) => {
@@ -1728,7 +1736,7 @@ async function collectMainFeeds(ctx) {
     command: ctx.python,
     args,
     cwd: ctx.root,
-    env: ctx.env,
+    env: ctx.childEnv,
     timeoutMs: Math.max(30_000, Number(ctx.limits.rssTimeoutMs) || 60_000),
   };
   let cmdResult = await invoke(opmlSpec);
@@ -1891,7 +1899,7 @@ async function collectPapers(ctx) {
   const limits = ctx.limits;
   const invoke = commandInvoker(ctx);
   const papersEnv = {
-    ...ctx.env,
+    ...ctx.childEnv,
     DAILYPAPER_CONFIG: path.join(ctx.root, 'config', 'dailypaper.json'),
     DAILYPAPER_TEMP_DIR: ctx.paths.tmpDir,
   };
@@ -2218,6 +2226,7 @@ export async function runCollect(options = {}) {
   const timezone = configValue.timezone || 'Asia/Shanghai';
   const reportDate = options.date || env.REPORT_DATE || reportDateIn(timezone, now);
   validateReportDate(reportDate);
+  const childEnv = safeChildEnv(env, { REPORT_DATE: reportDate });
   const limits = { ...DEFAULT_LIMITS, ...(configValue.limits || {}) };
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const logger = options.logger || console;
@@ -2237,6 +2246,7 @@ export async function runCollect(options = {}) {
   const ctx = {
     root,
     env,
+    childEnv,
     now,
     reportDate,
     timezone,
@@ -2273,7 +2283,7 @@ export async function runCollect(options = {}) {
       command: ctx.python,
       args: githubArgs,
       cwd: root,
-      env: { ...env, DAILYPAPER_CONFIG: path.join(root, 'config', 'dailypaper.json'), DAILYPAPER_TEMP_DIR: paths.tmpDir },
+      env: { ...childEnv, DAILYPAPER_CONFIG: path.join(root, 'config', 'dailypaper.json'), DAILYPAPER_TEMP_DIR: paths.tmpDir },
       timeoutMs: Math.max(30_000, Number(limits.githubTimeoutMs) || 45_000),
     }),
   ]);

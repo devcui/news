@@ -13,23 +13,30 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ai-daily-news
   cancel-in-progress: false
 
 jobs:
-  daily:
-    name: Generate daily AI news report
+  build:
+    name: Generate, validate and audit the daily report
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    outputs:
+      report_date: ${{ steps.report_date.outputs.report_date }}
+      report_file: ${{ steps.report_date.outputs.report_file }}
+      exists: ${{ steps.existing.outputs.exists }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Compute report date (Asia/Shanghai)
         id: report_date
@@ -81,7 +88,7 @@ jobs:
           set -euo pipefail
           if [ -f "$REPORT_FILE" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Report ${REPORT_FILE} already exists; skipping collection, generation, validation and commit."
+            echo "Report ${REPORT_FILE} already exists; skipping collection, generation, validation, audit and commit."
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
@@ -108,12 +115,11 @@ jobs:
         timeout-minutes: 10
 
       # No STRICT_SKILL_SYNC: normal mode warns on sync failures and keeps committed pins.
+      # Upstream repositories are public, so this sync needs no token.
       - name: Sync latest third-party skills
         if: steps.existing.outputs.exists != 'true'
         run: node scripts/update-skills.mjs
         timeout-minutes: 15
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run tests
         if: steps.existing.outputs.exists != 'true'
@@ -162,6 +168,17 @@ jobs:
         env:
           REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
 
+      # Fail closed: a blocked verdict, malformed JSON, hidden credential or API error stops here.
+      # The audit prompt/model output stay in raw/ (diagnostic upload excludes them).
+      - name: Audit report content
+        if: steps.existing.outputs.exists != 'true'
+        run: npm run audit
+        timeout-minutes: 15
+        env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
+          DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
+          AUDIT_TIMEOUT_MS: '600000'
+
       - name: Update README report index
         if: steps.existing.outputs.exists != 'true'
         run: node scripts/update-readme-index.mjs
@@ -178,12 +195,71 @@ jobs:
           REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
           NEWS_VULN_STATE_FILE: state/vuln-seen.json
 
-      - name: Commit and push report, README, state, and synced skills
+      # Only files destined for the repository are handed to the publishing job.
+      # The publishing job never runs repository code or third-party skills.
+      - name: Upload publish bundle
         if: steps.existing.outputs.exists != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: publish-bundle
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: true
+          retention-days: 7
+          path: |
+            ${{ steps.report_date.outputs.report_file }}
+            README.md
+            state/seen.json
+            state/vuln-seen.json
+            skills.lock.json
+            .dsh/skills
+
+      # Deliberately no prompts, model output, stderr logs or audit quotes here.
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-debug-${{ github.run_id }}
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+          path: |
+            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/raw.json
+            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/vulns.json
+            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/vulns.md
+            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/audit.json
+            state/seen.json
+            state/vuln-seen.json
+            skills.lock.json
+
+  publish:
+    name: Publish report atomically
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: build
+    if: ${{ needs.build.result == 'success' && needs.build.outputs.exists != 'true' }}
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download publish bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: publish-bundle
+          path: .
+
+      - name: Commit and push report, README, state, lockfile, and synced skills
         timeout-minutes: 10
         env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
-          REPORT_FILE: ${{ steps.report_date.outputs.report_file }}
+          REPORT_DATE: ${{ needs.build.outputs.report_date }}
+          REPORT_FILE: ${{ needs.build.outputs.report_file }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           for required_path in \
@@ -193,9 +269,11 @@ jobs:
             state/vuln-seen.json \
             skills.lock.json \
             .dsh/skills/news-aggregator-skill \
-            .dsh/skills/dailypaper-skills; do
+            .dsh/skills/dailypaper-skills \
+            .dsh/skills/classify-speech \
+            .dsh/skills/sensitive-lexicon; do
             if [ ! -e "$required_path" ]; then
-              echo "::error::Expected report or state path was not produced: ${required_path}"
+              echo "::error::Expected published file was not produced by the build job: ${required_path}"
               exit 1
             fi
           done
@@ -203,18 +281,19 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add -- "$REPORT_FILE" README.md state/seen.json state/vuln-seen.json skills.lock.json
-          git add -A -- .dsh/skills/news-aggregator-skill .dsh/skills/dailypaper-skills
-          if [ -d .dsh/skills/sepia ] && [ -n "$(ls -A .dsh/skills/sepia 2>/dev/null || true)" ]; then
-            git add -A -- .dsh/skills/sepia
-          fi
-
+          git add -A -- "$REPORT_FILE" README.md state skills.lock.json .dsh/skills
           if git diff --cached --quiet; then
             echo "No report, README index, state, lockfile, or synced skill changes to commit; nothing to push."
             exit 0
           fi
 
           git commit -m "chore: publish AI daily report ${REPORT_DATE}"
+
+          # Use the write token only in this final push step, and restore the
+          # token-free remote URL as soon as the step exits (success or failure).
+          remote_clean="https://github.com/${GITHUB_REPOSITORY}.git"
+          trap 'git remote set-url origin "$remote_clean" 2>/dev/null || true' EXIT
+          git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
           for attempt in 1 2 3; do
             echo "Publish attempt ${attempt}/3"
@@ -230,16 +309,3 @@ jobs:
 
           echo "::error::Failed to publish report and state to main after 3 attempts."
           exit 1
-
-      - name: Upload diagnostics on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-debug-${{ github.run_id }}
-          path: |
-            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/
-            state/seen.json
-            state/vuln-seen.json
-            skills.lock.json
-          if-no-files-found: ignore
-          retention-days: 7

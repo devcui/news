@@ -1,0 +1,79 @@
+name: WeChat Publish Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      report_path:
+        description: 'Existing Markdown report path relative to the repository root; empty uses the date-based report path'
+        required: false
+        default: ''
+        type: string
+      date:
+        description: 'Report date in YYYY-MM-DD (Asia/Shanghai), used when report_path is empty; empty means today'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wechat-publish-test
+  cancel-in-progress: false
+
+jobs:
+  wechat:
+    name: Publish an existing report to WeChat (no report generation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Resolve existing report
+        id: report
+        shell: bash
+        env:
+          INPUT_REPORT_PATH: ${{ inputs.report_path }}
+          INPUT_DATE: ${{ inputs.date }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_REPORT_PATH" ]; then
+            case "$INPUT_REPORT_PATH" in
+              /*|*..*) echo "report_path must be a repository-relative path without '..'" >&2; exit 1 ;;
+            esac
+            REPORT_PATH="$INPUT_REPORT_PATH"
+          else
+            if [ -n "$INPUT_DATE" ]; then
+              REPORT_DATE="$INPUT_DATE"
+            else
+              REPORT_DATE="$(TZ=Asia/Shanghai date +%F)"
+            fi
+            if ! [[ "$REPORT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+              echo "date must use YYYY-MM-DD" >&2
+              exit 1
+            fi
+            REPORT_PATH="reports/${REPORT_DATE:0:7}/${REPORT_DATE//-/_}.md"
+          fi
+          if [ ! -f "$REPORT_PATH" ]; then
+            echo "Report not found: $REPORT_PATH" >&2
+            exit 1
+          fi
+          echo "report_path=$REPORT_PATH" >> "$GITHUB_OUTPUT"
+          echo "WeChat test uses existing report only: $REPORT_PATH"
+
+      - name: Publish existing report to WeChat official account
+        env:
+          REPORT_PATH: ${{ steps.report.outputs.report_path }}
+          WECHAT_APP_ID: ${{ secrets.APPID }}
+          WECHAT_APP_SECRET: ${{ secrets.APPSECRET }}
+          WECHAT_PROXY_URL: https://aged-resonance-9dd8.devcui.workers.dev
+        run: node scripts/wechat-publish.mjs --report "$REPORT_PATH"

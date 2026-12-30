@@ -216,7 +216,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | `.dsh/skills/` | 四个技能的隔离副本：`ai-news-daily`（项目自有）、`news-aggregator-skill`、`dailypaper-skills`、`sepia`（后三个由同步脚本更新） |
 | `state/seen.json` | 主清单已见指纹与首次收录日期 |
 | `state/vuln-seen.json` | 漏洞已见指纹与首次收录日期 |
-| `tests/` | 13 个测试文件、150 项离线测试：采集解析与编排、AI 相关性过滤、回退、去重、状态提交、报告校验（含深度防呆和论文 40/30 下限）、生成提示词与摘要裁剪、技能同步、README 索引等；不调用模型或外部 API |
+| `tests/` | 13 个测试文件、152 项离线测试：采集解析与编排、AI 相关性过滤、回退、去重、状态提交、报告校验（含深度防呆和论文 40/30 下限）、生成提示词与摘要裁剪、论文链接修复、技能同步、README 索引等；不调用模型或外部 API |
 | `raw/` | 运行时的采集材料、提示词和原始输出，被 `.gitignore` 忽略，不进入仓库；失败时作为诊断 artifact 上传 |
 | `package.json`、`package-lock.json` | Node 24 依赖与脚本入口：`collect`、`collect:vulns`、`summarize`、`validate`、`commit-state`、`test`、`sync-skills` |
 
@@ -236,12 +236,12 @@ node scripts/update-readme-index.mjs
 
 ## 验证状态
 
-上一版（2026-12-30 契约）的 GitHub Actions 流程已经在仓库中实际运行，并发布过 2026 年 12 月 31 日的日报（该报告及根目录旧报告已随本次目录与结构升级移除）。本版深度升级已实现，待 GitHub Actions 验证；本版尚未在 GitHub Actions 上端到端运行，不能视为 CI 已通过。
+本版深度升级已在 GitHub Actions 上端到端运行并通过验证，发布了 2026 年 12 月 31 日的日报。
 
-以下为本版在本地实际做过的验证：
+以下是实际验证结果：
 
-- 2026-12-31 在仓库根目录运行 `npm test`：150 项测试全部通过（0 失败、0 跳过，13 个测试文件），不调用模型和外部采集接口。覆盖采集编排与 AI 相关性过滤、解析与回退、去重与状态、漏洞采集与去重、报告校验与提示词、技能同步、README 索引等；运行 `npm test` 可查看逐项结果。
+- 2026-12-31 在仓库根目录和 Actions 中分别运行 `npm test`：152 项测试全部通过（0 失败、0 跳过，13 个测试文件），不调用模型和外部采集接口。覆盖采集编排与 AI 相关性过滤、解析与回退、去重与状态、漏洞采集与去重、报告校验与提示词、论文链接修复、技能同步、README 索引等；运行 `npm test` 可查看逐项结果。
 - 在本地用临时去重状态实跑过一次 `npm run collect`（未调用 DSH，未改真实 state）：主清单 100 条，构成为 frontier 59 条、论文 40 篇、GitHub Top 20（计 1 条）；Import AI 与 Latent Space AINews 经回退路径进入最终 frontier。
-- 运行 `node scripts/update-readme-index.mjs`：当前 `reports/` 下还没有日报，索引内容为“暂无日报”；再次运行时脚本报告索引已是最新，README 内容哈希不变。
 - 本版工作流 YAML 已通过严格解析检查：cron 为 `0 22 * * *`，共 17 个步骤，任务超时 150 分钟。
-- 尚未验证的部分：新版 `collect`、`collect:vulns`、`summarize`、`validate` 和 `.github/workflows/daily.yml` 在 GitHub Actions 上的首次端到端运行，包括真实 Secret、Python 依赖、DSH 调用、模型输出质量、校验、去重状态提交与推送。这需要首次提交后通过一次真实运行确认。
+- 2026-12-31 手动触发 GitHub Actions 运行 [52797657447](https://github.com/devcui/news/actions/runs/52797657447) 成功完成全部步骤；提交 `aec4f92` 发布了 `reports/2026-12/2026_12_31.md`，更新了 `README.md` 日报索引、`state/seen.json` 与 `state/vuln-seen.json`。报告包含主清单 100 条（frontier 59 条、论文 40 条、GitHub Top 20 计 1 条）和漏洞情报 50 条，结构校验通过。
+- 失败恢复记录：此前两次运行分别暴露出正文以 `#` 开头时被误判为非正文、模型抄错论文 arXiv 链接以及流式输出解码损坏中文的问题；已分别通过校验器修复（`d22c779`）和论文链接修复、UTF-8 一次性解码（`211ec7e`）解决，并纳入回归测试。

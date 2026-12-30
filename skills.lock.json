@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "tool": "update-skills",
+  "skills": [
+    {
+      "name": "news-aggregator-skill",
+      "repo": "https://github.com/cclank/news-aggregator-skill",
+      "branch": "main",
+      "commit": "ab8735b017f3676efe65c34d3c50cb852c37e477",
+      "installDir": ".dsh/skills/news-aggregator-skill",
+      "include": [
+        ".gitignore",
+        "README.md",
+        "SKILL.md",
+        "instructions",
+        "requirements.txt",
+        "scripts",
+        "templates.md",
+        "user_sources.opml.example"
+      ],
+      "exclude": [
+        ".agent",
+        ".git",
+        ".github",
+        "MISTAKES.md",
+        "implementation_plan.md"
+      ],
+      "preserve": [
+        {
+          "path": "PROVENANCE.md",
+          "replaceCommit": true
+        }
+      ],
+      "license": {
+        "spdx": "MIT",
+        "name": "MIT License",
+        "declaredIn": "README.md",
+        "licenseFile": null,
+        "note": "上游 README 标注 MIT License，但该提交没有独立的 LICENSE 文件；同步时保留上游 README.md 以便核对。若后续再分发，请先向上游确认许可证文本。"
+      }
+    }
+  ]
+}

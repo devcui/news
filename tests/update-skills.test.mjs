@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 import {
   LOCK_FILE_NAME,
+  LOCK_VERSION,
+  MAX_FILE_BYTES,
   TOOL_NAME,
   isStrictEnv,
   loadLock,
@@ -134,9 +136,9 @@ async function createUpstreamRepo(tmp) {
   };
 }
 
-function buildLock({ repo, commit, include = DEFAULT_INCLUDE }) {
+function buildLock({ repo, commit, include = DEFAULT_INCLUDE, version = LOCK_VERSION }) {
   return {
-    version: 1,
+    version,
     tool: TOOL_NAME,
     skills: [
       {
@@ -230,10 +232,10 @@ async function snapshot(root) {
   return entries;
 }
 
-async function assertNoTempArtifacts(projectRoot, childTmp) {
+async function assertNoTempArtifacts(projectRoot, childTmp, expectedSkills = [SKILL_NAME]) {
   assert.deepEqual(await fs.readdir(childTmp), []);
   const skillsParent = path.join(projectRoot, '.dsh', 'skills');
-  assert.deepEqual((await fs.readdir(skillsParent)).sort(), [SKILL_NAME]);
+  assert.deepEqual((await fs.readdir(skillsParent)).sort(), [...expectedSkills].sort());
   const rootNames = await fs.readdir(projectRoot);
   assert.ok(
     !rootNames.some(
@@ -243,46 +245,113 @@ async function assertNoTempArtifacts(projectRoot, childTmp) {
   );
 }
 
-test('已提交的 lock 与安装目录一致且包含归属与许可信息', async () => {
+test('已提交的 lock 为多技能 v2 格式，三个安装目录均包含归属与许可信息', async () => {
   const lock = await loadLock(path.join(REPO_ROOT, LOCK_FILE_NAME));
   assert.equal(lock.tool, TOOL_NAME);
-  assert.equal(lock.version, 1);
-  assert.equal(lock.skills.length, 1);
-  const [skill] = lock.skills;
-  assert.equal(skill.name, SKILL_NAME);
-  assert.equal(skill.repo, 'https://github.com/cclank/news-aggregator-skill');
-  assert.equal(skill.branch, 'main');
-  assert.match(skill.commit, /^[0-9a-f]{40}$/);
-  assert.equal(skill.installDir, INSTALL_DIR);
+  assert.equal(lock.version, LOCK_VERSION);
+  assert.equal(LOCK_VERSION, 2);
+  assert.deepEqual(
+    lock.skills.map((skill) => skill.name),
+    ['news-aggregator-skill', 'dailypaper-skills', 'sepia'],
+  );
+
+  const [news, daily, sepia] = lock.skills;
+  assert.equal(news.repo, 'https://github.com/cclank/news-aggregator-skill');
+  assert.equal(news.commit, 'ab8735b017f3676efe65c34d3c50cb852c37e477');
+  assert.equal(news.installDir, '.dsh/skills/news-aggregator-skill');
   for (const item of ['SKILL.md', 'scripts', 'instructions', 'README.md', '.gitignore']) {
-    assert.ok(skill.include.includes(item), `include 缺少 ${item}`);
+    assert.ok(news.include.includes(item), `news include 缺少 ${item}`);
   }
   for (const excluded of DEFAULT_EXCLUDE) {
-    assert.ok(!skill.include.includes(excluded));
-    assert.ok(skill.exclude.includes(excluded));
+    assert.ok(!news.include.includes(excluded));
+    assert.ok(news.exclude.includes(excluded));
   }
-  assert.equal(skill.license.spdx, 'MIT');
-  assert.equal(skill.license.declaredIn, 'README.md');
-  assert.equal(skill.license.licenseFile, null);
-  assert.ok(skill.preserve.some((item) => item.path === PROVENANCE_RELPATH && item.replaceCommit === true));
+  assert.equal(news.license.spdx, 'MIT');
+  assert.equal(news.license.declaredIn, 'README.md');
+  assert.equal(news.license.licenseFile, null);
 
-  const installDir = path.join(REPO_ROOT, ...INSTALL_DIR.split('/'));
-  const readme = await fs.readFile(path.join(installDir, 'README.md'), 'utf8');
-  assert.match(readme, /MIT License/);
-  const provenance = await fs.readFile(path.join(installDir, PROVENANCE_RELPATH), 'utf8');
-  assert.ok(provenance.includes(skill.commit));
-  assert.match(provenance, /上游|upstream/i);
+  assert.equal(daily.repo, 'https://github.com/huangkiki/dailypaper-skills');
+  assert.equal(daily.commit, 'cf19b4e935947ac83447fa8b4b09264e4bf269f6');
+  assert.equal(daily.installDir, '.dsh/skills/dailypaper-skills');
+  assert.deepEqual(
+    [...daily.include].sort(),
+    ['LICENSE', 'README.md', 'skills/_shared', 'skills/daily-papers', 'skills/github-trending'].sort(),
+  );
+  assert.equal(daily.license.spdx, 'Apache-2.0');
+  assert.equal(daily.license.licenseFile, 'LICENSE');
+  assert.ok(
+    daily.preserve.some((item) => item.path === '.gitignore' && !item.replaceCommit),
+    'dailypaper 应保留本地 .gitignore',
+  );
+
+  assert.equal(sepia.repo, 'https://github.com/Nanako0129/sepia');
+  assert.equal(sepia.commit, 'c2d7c3d47bd5e4ab6bde0bcf78edd8a02526ef37');
+  assert.equal(sepia.installDir, '.dsh/skills/sepia');
+  assert.deepEqual([...sepia.include].sort(), ['LICENSE', 'README.md', 'skills/sepia'].sort());
+  assert.equal(sepia.license.spdx, 'MIT');
+  assert.equal(sepia.license.licenseFile, 'LICENSE');
+
+  for (const skill of lock.skills) {
+    assert.equal(skill.branch, 'main');
+    assert.match(skill.commit, /^[0-9a-f]{40}$/);
+    assert.ok(skill.purpose && skill.purpose.length > 0, `${skill.name} 缺少用途说明`);
+    assert.ok(
+      skill.preserve.some((item) => item.path === PROVENANCE_RELPATH && item.replaceCommit === true),
+      `${skill.name} 未保留 PROVENANCE`,
+    );
+    const installDir = path.join(REPO_ROOT, ...skill.installDir.split('/'));
+    const provenance = await fs.readFile(path.join(installDir, PROVENANCE_RELPATH), 'utf8');
+    assert.ok(provenance.includes(skill.commit), `${skill.name} PROVENANCE 未记录提交`);
+    assert.ok(provenance.includes(skill.repo), `${skill.name} PROVENANCE 未记录仓库`);
+    assert.match(provenance, /上游|upstream/i);
+    assert.match(provenance, /用途|用法/);
+    assert.match(provenance, /许可|License/i);
+  }
+
+  const newsDir = path.join(REPO_ROOT, ...news.installDir.split('/'));
+  assert.match(await fs.readFile(path.join(newsDir, 'README.md'), 'utf8'), /MIT License/);
   for (const rel of ['SKILL.md', 'scripts/fetch_news.py', 'instructions/briefing_ai_daily.md', 'README.md']) {
-    assert.ok((await fs.stat(path.join(installDir, ...rel.split('/')))).isFile());
+    assert.ok((await fs.stat(path.join(newsDir, ...rel.split('/')))).isFile(), `news 缺少 ${rel}`);
   }
   for (const rel of ['.git', '.github', '.agent', 'MISTAKES.md', 'implementation_plan.md']) {
-    await assert.rejects(fs.stat(path.join(installDir, ...rel.split('/'))), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(path.join(newsDir, ...rel.split('/'))), { code: 'ENOENT' });
+  }
+
+  const dailyDir = path.join(REPO_ROOT, ...daily.installDir.split('/'));
+  assert.match(await fs.readFile(path.join(dailyDir, 'LICENSE'), 'utf8'), /Apache License/);
+  const dailyIgnore = await fs.readFile(path.join(dailyDir, '.gitignore'), 'utf8');
+  assert.match(dailyIgnore, /^__pycache__\/$/m);
+  assert.match(dailyIgnore, /^\*\.pyc$/m);
+  for (const rel of [
+    'skills/daily-papers/fetch_and_score.py',
+    'skills/github-trending/fetch_trending.py',
+    'skills/_shared/agent_ranker.py',
+    'README.md',
+    'LICENSE',
+  ]) {
+    assert.ok((await fs.stat(path.join(dailyDir, ...rel.split('/')))).isFile(), `dailypaper 缺少 ${rel}`);
+  }
+  for (const rel of ['.github', 'tests', 'docs', 'web-viewer', 'scripts', 'skills/paper-reader', 'skills/daily-papers-review']) {
+    await assert.rejects(fs.stat(path.join(dailyDir, ...rel.split('/'))), { code: 'ENOENT' });
+  }
+
+  const sepiaDir = path.join(REPO_ROOT, ...sepia.installDir.split('/'));
+  assert.match(await fs.readFile(path.join(sepiaDir, 'LICENSE'), 'utf8'), /MIT License/);
+  for (const rel of ['skills/sepia/SKILL.md', 'skills/sepia/references/style-pass.md', 'README.md', 'LICENSE']) {
+    assert.ok((await fs.stat(path.join(sepiaDir, ...rel.split('/')))).isFile(), `sepia 缺少 ${rel}`);
+  }
+  for (const rel of ['.github', '.agents', '.claude-plugin', 'research', 'evals', 'tests', 'scripts', 'skills/sepia-write']) {
+    await assert.rejects(fs.stat(path.join(sepiaDir, ...rel.split('/'))), { code: 'ENOENT' });
   }
 });
 
 test('validateLock 拒绝越界路径与重叠配置，parseRemoteHead 只接受唯一目标分支', () => {
   const base = buildLock({ repo: 'https://example.invalid/repo', commit: 'a'.repeat(40) });
   assert.equal(validateLock(base), base);
+  const legacy = { ...base, version: 1 };
+  assert.equal(validateLock(legacy), legacy);
+  assert.throws(() => validateLock({ ...base, version: 3 }), /version/);
+  assert.throws(() => validateLock({ ...base, version: '2' }), /version/);
 
   for (const badPath of ['../outside', '..', '/absolute', 'C:/absolute', 'scripts\\file.py', 'scripts/../x', 'scripts//x', './scripts', '']) {
     assert.throws(
@@ -325,6 +394,29 @@ test('validateLock 拒绝越界路径与重叠配置，parseRemoteHead 只接受
     () => validateLock({ ...base, skills: [{ ...base.skills[0], license: { spdx: '', name: 'MIT' } }] }),
     /license/,
   );
+  assert.throws(
+    () => validateLock({ ...base, skills: [{ ...base.skills[0], purpose: '   ' }] }),
+    /purpose/,
+  );
+
+  // 多 entry：安装目录不能重复、嵌套或仅大小写不同；不同目录可以共存。
+  const second = { ...base.skills[0], name: 'second-skill', installDir: '.dsh/skills/second-skill' };
+  assert.equal(validateLock({ ...base, skills: [base.skills[0], second] }).skills.length, 2);
+  for (const installDir of [
+    INSTALL_DIR,
+    `${INSTALL_DIR}/nested`,
+    '.dsh/skills',
+    '.DSH/SKILLS/NEWS-AGGREGATOR-SKILL',
+  ]) {
+    assert.throws(
+      () => validateLock({ ...base, skills: [base.skills[0], { ...second, installDir }] }),
+      /安装目录重叠/,
+    );
+  }
+  assert.throws(
+    () => validateLock({ ...base, skills: [base.skills[0], { ...second, name: SKILL_NAME }] }),
+    /重复/,
+  );
 
   const sha = 'b'.repeat(40);
   assert.equal(parseRemoteHead(`${sha}\trefs/heads/main\n`, 'main'), sha);
@@ -340,6 +432,10 @@ test('validateLock 拒绝越界路径与重叠配置，parseRemoteHead 只接受
   assert.equal(isStrictEnv({ STRICT_SKILL_SYNC: 'true' }), true);
   assert.equal(isStrictEnv({ STRICT_SKILL_SYNC: '0' }), false);
   assert.equal(isStrictEnv({}), false);
+  assert.equal(isStrictEnv({ STRICT_SYNC: '1' }), true);
+  assert.equal(isStrictEnv({ STRICT_SYNC: 'true' }), true);
+  assert.equal(isStrictEnv({ STRICT_SYNC: '0' }), false);
+  assert.equal(isStrictEnv({ STRICT_SKILL_SYNC: '0', STRICT_SYNC: '1' }), true);
 });
 
 test('从上游更新：旧提交→新提交、只复制 skill 文件、保留 PROVENANCE、二次运行幂等', async (t) => {
@@ -468,6 +564,18 @@ test('同步失败默认回退到已提交版本并退出 0；STRICT_SKILL_SYNC=
   assert.deepEqual(await snapshot(installDir), before);
   assert.deepEqual(await fs.readFile(path.join(projectRoot, LOCK_FILE_NAME)), lockBefore);
   await assertNoTempArtifacts(projectRoot, childTmp);
+
+  const strictAlias = await runCli(projectRoot, {
+    childTmp,
+    extraEnv: { STRICT_SYNC: '1', GITHUB_TOKEN: token },
+  });
+  assert.notEqual(strictAlias.code, 0);
+  assert.match(strictAlias.stderr, /STRICT_SYNC/);
+  assert.match(strictAlias.stderr, /错误/);
+  assert.ok(!`${strictAlias.stdout}${strictAlias.stderr}`.includes(token));
+  assert.deepEqual(await snapshot(installDir), before);
+  assert.deepEqual(await fs.readFile(path.join(projectRoot, LOCK_FILE_NAME)), lockBefore);
+  await assertNoTempArtifacts(projectRoot, childTmp);
 });
 
 test('ls-remote 后 clone 失败：本地目录与 lock 不变且临时克隆被清理', async (t) => {
@@ -548,5 +656,196 @@ test('提交新目录后写 lock 失败：回滚到原目录且不残留 staging
   assert.deepEqual(await snapshot(installDir), before);
   assert.deepEqual(await fs.readFile(lockPath), lockBefore);
   assert.deepEqual(warnings, []);
+  await assertNoTempArtifacts(projectRoot, childTmp);
+});
+
+test('多 entry：单个技能失败回退 pinned，其余技能继续更新；二次运行幂等，STRICT_SYNC 失败退出非 0', async (t) => {
+  const tmp = await makeTempDir(t);
+  const childTmp = path.join(tmp, 'child-tmp');
+  await fs.mkdir(childTmp);
+  const upstream = await createUpstreamRepo(tmp);
+  const pinnedFailing = 'a'.repeat(40);
+  const specs = [
+    { name: 'failing-skill', installDir: '.dsh/skills/failing-skill', repo: path.join(tmp, 'missing-repo'), commit: pinnedFailing },
+    { name: 'news-aggregator-skill', installDir: '.dsh/skills/news-aggregator-skill', repo: upstream.work, commit: upstream.commit1 },
+    { name: 'dailypaper-skills', installDir: '.dsh/skills/dailypaper-skills', repo: upstream.work, commit: upstream.commit1 },
+  ];
+  const skills = specs.map((spec) => ({
+    name: spec.name,
+    repo: spec.repo,
+    branch: 'main',
+    commit: spec.commit,
+    installDir: spec.installDir,
+    include: [...DEFAULT_INCLUDE],
+    exclude: [...DEFAULT_EXCLUDE],
+    preserve: [{ path: PROVENANCE_RELPATH, replaceCommit: true }],
+    license: { spdx: 'MIT', name: 'MIT License', declaredIn: 'README.md', licenseFile: null },
+    purpose: '多技能同步测试',
+  }));
+  const projectRoot = path.join(tmp, 'project');
+  await fs.mkdir(path.join(projectRoot, 'scripts'), { recursive: true });
+  await fs.copyFile(UPDATE_SCRIPT, path.join(projectRoot, 'scripts', 'update-skills.mjs'));
+  await fs.writeFile(
+    path.join(projectRoot, LOCK_FILE_NAME),
+    `${JSON.stringify({ version: LOCK_VERSION, tool: TOOL_NAME, skills }, null, 2)}\n`,
+    'utf8',
+  );
+  const dirs = {};
+  for (const spec of specs) {
+    const dir = path.join(projectRoot, ...spec.installDir.split('/'));
+    await fs.mkdir(dir, { recursive: true });
+    await writeFiles(dir, V1_INSTALLED);
+    await fs.writeFile(path.join(dir, PROVENANCE_RELPATH), provenanceText(spec.commit), 'utf8');
+    dirs[spec.name] = dir;
+  }
+  const failingBefore = await snapshot(dirs['failing-skill']);
+  const commit2 = await upstream.commitV2();
+  const expectedManaged = expectedV2ManagedFiles();
+  const expectedPaths = [...Object.keys(expectedManaged), PROVENANCE_RELPATH].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  const expectedNames = specs.map((spec) => spec.name);
+
+  const first = await runCli(projectRoot, { childTmp });
+  assert.equal(first.code, 0, first.stderr);
+  assert.match(first.stderr, /警告：同步 failing-skill 失败/);
+  assert.match(first.stderr, /继续使用已提交的本地版本/);
+  assert.match(first.stderr, /failing-skill/);
+  assert.equal((first.stdout.match(/已更新/g) || []).length, 2);
+  assert.ok(first.stdout.includes(upstream.commit1));
+  assert.ok(first.stdout.includes(commit2));
+
+  const updatedLock = await loadLock(path.join(projectRoot, LOCK_FILE_NAME));
+  assert.equal(updatedLock.version, 2);
+  assert.deepEqual(updatedLock.skills.map((skill) => skill.name), expectedNames);
+  assert.equal(updatedLock.skills[0].commit, pinnedFailing);
+  assert.equal(updatedLock.skills[0].syncedAt, undefined);
+  for (const skill of updatedLock.skills.slice(1)) {
+    assert.equal(skill.commit, commit2);
+    assert.ok(!Number.isNaN(Date.parse(skill.syncedAt)));
+    const installed = await snapshot(dirs[skill.name]);
+    assert.deepEqual(installed.map((entry) => entry.path), expectedPaths);
+    for (const [rel, content] of Object.entries(expectedManaged)) {
+      assert.equal(await fs.readFile(path.join(dirs[skill.name], ...rel.split('/')), 'utf8'), content, `${skill.name}:${rel}`);
+    }
+    assert.ok((await fs.readFile(path.join(dirs[skill.name], PROVENANCE_RELPATH), 'utf8')).includes(commit2));
+  }
+  assert.deepEqual(await snapshot(dirs['failing-skill']), failingBefore);
+  await assertNoTempArtifacts(projectRoot, childTmp, expectedNames);
+
+  // 第二次运行：能更新的两个技能保持“已是最新”，失败项继续回退，不重写文件或 lock。
+  const lockBefore = await fs.readFile(path.join(projectRoot, LOCK_FILE_NAME));
+  const lockStatBefore = await fs.stat(path.join(projectRoot, LOCK_FILE_NAME));
+  const snapshotsBefore = {};
+  for (const name of expectedNames) snapshotsBefore[name] = await snapshot(dirs[name]);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const second = await runCli(projectRoot, { childTmp });
+  assert.equal(second.code, 0, second.stderr);
+  assert.equal((second.stdout.match(/已是最新/g) || []).length, 2);
+  assert.match(second.stderr, /failing-skill/);
+  for (const name of expectedNames) assert.deepEqual(await snapshot(dirs[name]), snapshotsBefore[name]);
+  assert.deepEqual(await fs.readFile(path.join(projectRoot, LOCK_FILE_NAME)), lockBefore);
+  assert.equal((await fs.stat(path.join(projectRoot, LOCK_FILE_NAME))).mtimeMs, lockStatBefore.mtimeMs);
+
+  // STRICT_SYNC=1：失败项使退出码非 0，但其他技能与本地版本保持不变。
+  const strict = await runCli(projectRoot, { childTmp, extraEnv: { STRICT_SYNC: '1' } });
+  assert.notEqual(strict.code, 0);
+  assert.match(strict.stderr, /错误：同步 failing-skill 失败/);
+  assert.match(strict.stderr, /STRICT_SYNC=1/);
+  for (const name of expectedNames) assert.deepEqual(await snapshot(dirs[name]), snapshotsBefore[name]);
+  assert.deepEqual(await fs.readFile(path.join(projectRoot, LOCK_FILE_NAME)), lockBefore);
+  await assertNoTempArtifacts(projectRoot, childTmp, expectedNames);
+});
+
+test('旧版 v1 单技能 lock 可读取，更新后迁移为 v2 并保留同步行为', async (t) => {
+  const tmp = await makeTempDir(t);
+  const childTmp = path.join(tmp, 'child-tmp');
+  await fs.mkdir(childTmp);
+  const upstream = await createUpstreamRepo(tmp);
+  const { projectRoot, installDir } = await createProject(tmp, {
+    lock: buildLock({ repo: upstream.work, commit: upstream.commit1, version: 1 }),
+    installFiles: V1_INSTALLED,
+    provenanceCommit: upstream.commit1,
+  });
+  const lockPath = path.join(projectRoot, LOCK_FILE_NAME);
+  assert.equal(JSON.parse(await fs.readFile(lockPath, 'utf8')).version, 1);
+  const loaded = await loadLock(lockPath);
+  assert.equal(loaded.version, 2);
+  assert.equal(loaded.skills.length, 1);
+
+  const commit2 = await upstream.commitV2();
+  const result = await runCli(projectRoot, { childTmp });
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(result.stdout.includes('已更新'));
+  const migrated = JSON.parse(await fs.readFile(lockPath, 'utf8'));
+  assert.equal(migrated.version, 2);
+  assert.equal(migrated.skills.length, 1);
+  assert.equal(migrated.skills[0].name, SKILL_NAME);
+  assert.equal(migrated.skills[0].commit, commit2);
+  assert.ok((await fs.readFile(path.join(installDir, PROVENANCE_RELPATH), 'utf8')).includes(commit2));
+  await assertNoTempArtifacts(projectRoot, childTmp);
+});
+
+test('安装目录缺失时按 pinned 提交引导安装且不改写 lock，第二次运行幂等', async (t) => {
+  const tmp = await makeTempDir(t);
+  const childTmp = path.join(tmp, 'child-tmp');
+  await fs.mkdir(childTmp);
+  const upstream = await createUpstreamRepo(tmp);
+  const projectRoot = path.join(tmp, 'project');
+  await fs.mkdir(path.join(projectRoot, 'scripts'), { recursive: true });
+  await fs.copyFile(UPDATE_SCRIPT, path.join(projectRoot, 'scripts', 'update-skills.mjs'));
+  const lock = buildLock({ repo: upstream.work, commit: upstream.commit1 });
+  const lockPath = path.join(projectRoot, LOCK_FILE_NAME);
+  await fs.writeFile(lockPath, `${JSON.stringify(lock, null, 2)}\n`, 'utf8');
+  const lockBefore = await fs.readFile(lockPath);
+  const lockStatBefore = await fs.stat(lockPath);
+  const managedCount = Object.keys(V1_INSTALLED).length;
+  const installDir = path.join(projectRoot, ...INSTALL_DIR.split('/'));
+
+  const first = await runCli(projectRoot, { childTmp });
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(first.stderr.trim(), '');
+  assert.ok(first.stdout.includes(`已安装 ${SKILL_NAME} @ ${upstream.commit1}`));
+  assert.ok(first.stdout.includes(`文件数：${managedCount}（上游文件 ${managedCount}，保留 0）`));
+  const installed = await snapshot(installDir);
+  assert.deepEqual(installed.map((entry) => entry.path), Object.keys(V1_INSTALLED).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+  assert.deepEqual(await fs.readFile(lockPath), lockBefore);
+  assert.equal((await fs.stat(lockPath)).mtimeMs, lockStatBefore.mtimeMs);
+  await assertNoTempArtifacts(projectRoot, childTmp);
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const second = await runCli(projectRoot, { childTmp });
+  assert.equal(second.code, 0, second.stderr);
+  assert.equal(second.stderr.trim(), '');
+  assert.ok(second.stdout.includes('已是最新'));
+  assert.ok(second.stdout.includes(`文件数：${managedCount}（上游文件 ${managedCount}，保留 0）`));
+  assert.deepEqual(await snapshot(installDir), installed);
+  assert.deepEqual(await fs.readFile(lockPath), lockBefore);
+  assert.equal((await fs.stat(lockPath)).mtimeMs, lockStatBefore.mtimeMs);
+  await assertNoTempArtifacts(projectRoot, childTmp);
+});
+
+test('上游文件超过大小限制时拒绝整次更新，保留原目录并清理临时克隆', async (t) => {
+  const tmp = await makeTempDir(t);
+  const childTmp = path.join(tmp, 'child-tmp');
+  await fs.mkdir(childTmp);
+  const upstream = await createUpstreamRepo(tmp);
+  const { projectRoot, installDir } = await createProject(tmp, {
+    lock: buildLock({ repo: upstream.work, commit: upstream.commit1 }),
+    installFiles: V1_INSTALLED,
+    provenanceCommit: upstream.commit1,
+  });
+  const before = await snapshot(installDir);
+  const lockBefore = await fs.readFile(path.join(projectRoot, LOCK_FILE_NAME));
+  await writeFiles(upstream.work, { 'scripts/huge.py': 'x'.repeat(MAX_FILE_BYTES + 1) });
+  git(upstream.work, ['add', '-A']);
+  git(upstream.work, ['commit', '-m', 'add oversized fixture']);
+
+  const result = await runCli(projectRoot, { childTmp });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stderr, /超过单文件大小限制/);
+  assert.match(result.stderr, /继续使用已提交的本地版本/);
+  assert.deepEqual(await snapshot(installDir), before);
+  assert.deepEqual(await fs.readFile(path.join(projectRoot, LOCK_FILE_NAME)), lockBefore);
   await assertNoTempArtifacts(projectRoot, childTmp);
 });

@@ -19,6 +19,12 @@ import {
   saveSeenState,
   serializeSeenState,
 } from '../scripts/dedupe.mjs';
+import {
+  createEmptyVulnState,
+  loadVulnState,
+  serializeVulnState,
+  vulnHashes,
+} from '../scripts/vuln-dedupe.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EPOCH = '2026-01-01T00:00:00.000Z';
@@ -358,12 +364,16 @@ test('commitSeenItems counts duplicate items once and reports unkeyed items', as
   assert.equal(await fs.readFile(statePath, 'utf8'), bytes);
 });
 
-test('commit-state CLI marks final raw items, is idempotent and fails clearly on bad state/date', async (t) => {
+test('commit-state CLI marks final raw and vuln items, is idempotent and fails clearly on bad state/date/inputs', async (t) => {
   const dir = await makeTempDir(t);
   const tempRoot = path.join(dir, 'repo');
   const scriptsDir = path.join(tempRoot, 'scripts');
   await fs.mkdir(scriptsDir, { recursive: true });
   await fs.copyFile(path.join(REPO_ROOT, 'scripts', 'dedupe.mjs'), path.join(scriptsDir, 'dedupe.mjs'));
+  await fs.copyFile(
+    path.join(REPO_ROOT, 'scripts', 'vuln-dedupe.mjs'),
+    path.join(scriptsDir, 'vuln-dedupe.mjs'),
+  );
   await fs.copyFile(
     path.join(REPO_ROOT, 'scripts', 'commit-state.mjs'),
     path.join(scriptsDir, 'commit-state.mjs'),
@@ -371,9 +381,12 @@ test('commit-state CLI marks final raw items, is idempotent and fails clearly on
 
   const reportDate = '2026-02-01';
   const rawPath = path.join(tempRoot, 'raw', reportDate, 'raw.json');
+  const vulnRawPath = path.join(tempRoot, 'raw', reportDate, 'vulns.json');
   const statePath = path.join(tempRoot, 'state', 'seen.json');
+  const vulnStatePath = path.join(tempRoot, 'state', 'vuln-seen.json');
   await fs.mkdir(path.dirname(rawPath), { recursive: true });
   await saveSeenState(statePath, createEmptyState({ updatedAt: EPOCH }));
+  await fs.writeFile(vulnStatePath, serializeVulnState(createEmptyVulnState()), 'utf8');
 
   const f1 = makeItem('https://example.com/cli-f1', 'CLI Frontier Story One');
   const f2 = makeItem('https://example.com/cli-f2', 'CLI Frontier Story Two');
@@ -381,6 +394,25 @@ test('commit-state CLI marks final raw items, is idempotent and fails clearly on
   const g2 = makeItem('https://github.com/cli-org/repo-two', 'CLI/Repo-Two', 'github-search');
   const p1 = makeItem('https://arxiv.org/abs/2502.00001', 'CLI Paper Story One', 'arxiv');
   const dropped = makeItem('https://example.com/cli-dropped', 'CLI Dropped By Limit Story');
+  const v1 = {
+    id: 'v1',
+    cveId: 'CVE-2026-10001',
+    ghsaId: 'GHSA-aaaa-bbbb-cccc',
+    title: 'Critical CLI Vulnerability One',
+    advisoryUrl: 'https://example.com/advisory/cli-one',
+  };
+  const v2 = {
+    id: 'v2',
+    cveId: 'CVE-2026-10002',
+    title: 'High CLI Vulnerability Two',
+    advisoryUrl: 'https://example.com/advisory/cli-two',
+  };
+  const vDropped = {
+    id: 'v-drop',
+    cveId: 'CVE-2026-19999',
+    title: 'Dropped Vulnerability Item Never Sent',
+    advisoryUrl: 'https://example.com/advisory/cli-dropped',
+  };
   await fs.writeFile(
     rawPath,
     JSON.stringify({
@@ -392,62 +424,203 @@ test('commit-state CLI marks final raw items, is idempotent and fails clearly on
     }),
     'utf8',
   );
+  await fs.writeFile(
+    vulnRawPath,
+    JSON.stringify({
+      meta: { reportDate, targetN: 2, counts: { vulns: 2, candidates: 3, kev: 1, nvd: 2, ghsa: 0 } },
+      vulns: [v1, v2],
+      candidates: [vDropped],
+    }),
+    'utf8',
+  );
 
   const expected = new Set([f1, f2, g1, g2, p1].flatMap((item) => itemHashes(item)));
+  const expectedVuln = new Set([...vulnHashes(v1), ...vulnHashes(v2)]);
   const script = path.join(scriptsDir, 'commit-state.mjs');
-  const env = { ...process.env, REPORT_DATE: reportDate, NEWS_STATE_FILE: statePath };
+  const runCli = (overrides = {}) =>
+    spawnSync(process.execPath, [script], {
+      cwd: tempRoot,
+      env: {
+        ...process.env,
+        REPORT_DATE: reportDate,
+        NEWS_STATE_FILE: '',
+        NEWS_VULN_STATE_FILE: '',
+        ...overrides,
+      },
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+  const env = { REPORT_DATE: reportDate, NEWS_STATE_FILE: statePath, NEWS_VULN_STATE_FILE: vulnStatePath };
 
-  const first = spawnSync(process.execPath, [script], { cwd: tempRoot, env, encoding: 'utf8', timeout: 30000 });
+  const first = runCli(env);
   assert.equal(first.status, 0, `stderr: ${first.stderr}\nstdout: ${first.stdout}`);
   assert.match(first.stdout, new RegExp(`\\[commit-state\\] ${reportDate}: addedKeys=${expected.size} totalKeys=${expected.size} `));
   assert.match(first.stdout, /items=5 unkeyed=0 counts=frontier:2,githubTop20:2,papers:1 /);
   assert.ok(first.stdout.includes(`state=${statePath}`));
   assert.ok(!first.stdout.includes('unchanged'));
+  assert.ok(
+    first.stdout.includes(
+      `[commit-state] vulns ${reportDate}: addedKeys=${expectedVuln.size} totalKeys=${expectedVuln.size} items=2 state=${vulnStatePath}`,
+    ),
+    first.stdout,
+  );
+  assert.equal(first.stdout.trim().split(/\r?\n/).length, 2, 'main and vuln results are logged as two lines');
   const firstState = await loadSeenState(statePath);
   assert.deepEqual(new Set(Object.keys(firstState.seen)), expected);
   for (const date of Object.values(firstState.seen)) assert.equal(date, reportDate);
   for (const hash of itemHashes(dropped)) assert.equal(Object.hasOwn(firstState.seen, hash), false);
   const stateBytes = await fs.readFile(statePath, 'utf8');
+  const firstVulnState = await loadVulnState(vulnStatePath);
+  assert.deepEqual(new Set(Object.keys(firstVulnState.seen)), expectedVuln);
+  for (const date of Object.values(firstVulnState.seen)) assert.equal(date, reportDate);
+  for (const hash of vulnHashes(vDropped)) {
+    assert.equal(Object.hasOwn(firstVulnState.seen, hash), false, 'candidate dropped from vuln raw must not be marked');
+  }
+  const vulnStateBytes = await fs.readFile(vulnStatePath, 'utf8');
 
-  // Second identical CLI run: no new keys, no rewrite, reports "unchanged".
-  const second = spawnSync(process.execPath, [script], { cwd: tempRoot, env, encoding: 'utf8', timeout: 30000 });
+  // Second identical CLI run: no new keys in either state, no rewrites, both report "unchanged".
+  const second = runCli(env);
   assert.equal(second.status, 0, `stderr: ${second.stderr}\nstdout: ${second.stdout}`);
   assert.match(second.stdout, new RegExp(`\\[commit-state\\] ${reportDate}: addedKeys=0 totalKeys=${expected.size} `));
   assert.match(second.stdout, / unchanged /);
+  assert.ok(
+    second.stdout.includes(
+      `[commit-state] vulns ${reportDate}: addedKeys=0 totalKeys=${expectedVuln.size} items=2 unchanged state=${vulnStatePath}`,
+    ),
+    second.stdout,
+  );
   assert.equal(await fs.readFile(statePath, 'utf8'), stateBytes);
+  assert.equal(await fs.readFile(vulnStatePath, 'utf8'), vulnStateBytes);
 
-  // Empty NEWS_STATE_FILE falls back to the default state/seen.json under the repo root.
-  const defaultRun = spawnSync(process.execPath, [script], {
-    cwd: tempRoot,
-    env: { ...process.env, REPORT_DATE: reportDate, NEWS_STATE_FILE: '' },
-    encoding: 'utf8',
-    timeout: 30000,
-  });
+  // Empty env overrides fall back to state/seen.json and state/vuln-seen.json under the repo root.
+  const defaultRun = runCli({});
   assert.equal(defaultRun.status, 0, `stderr: ${defaultRun.stderr}\nstdout: ${defaultRun.stdout}`);
   assert.match(defaultRun.stdout, /addedKeys=0 /);
   assert.ok(defaultRun.stdout.includes(`state=${statePath}`));
+  assert.ok(defaultRun.stdout.includes(`state=${vulnStatePath}`));
+  assert.match(defaultRun.stdout, new RegExp(`vulns ${reportDate}: addedKeys=0 totalKeys=${expectedVuln.size} items=2 unchanged `));
 
-  // Missing state: fatal, file is not created and existing raw data is untouched.
+  // Relative env overrides resolve from cwd for both states.
+  const altMain = path.join(tempRoot, 'alt', 'main.json');
+  const altVuln = path.join(tempRoot, 'alt', 'vuln.json');
+  await fs.mkdir(path.dirname(altMain), { recursive: true });
+  await fs.copyFile(statePath, altMain);
+  await fs.copyFile(vulnStatePath, altVuln);
+  const relativeRun = runCli({ NEWS_STATE_FILE: 'alt/main.json', NEWS_VULN_STATE_FILE: 'alt/vuln.json' });
+  assert.equal(relativeRun.status, 0, `stderr: ${relativeRun.stderr}\nstdout: ${relativeRun.stdout}`);
+  assert.ok(
+    relativeRun.stdout.includes(
+      `[commit-state] ${reportDate}: addedKeys=0 totalKeys=${expected.size} items=5 unkeyed=0 unchanged counts=frontier:2,githubTop20:2,papers:1 state=${altMain}`,
+    ),
+    relativeRun.stdout,
+  );
+  assert.ok(
+    relativeRun.stdout.includes(
+      `[commit-state] vulns ${reportDate}: addedKeys=0 totalKeys=${expectedVuln.size} items=2 unchanged state=${altVuln}`,
+    ),
+    relativeRun.stdout,
+  );
+  assert.equal(await fs.readFile(altMain, 'utf8'), stateBytes);
+  assert.equal(await fs.readFile(altVuln, 'utf8'), vulnStateBytes);
+
+  // Missing main state: fatal, file is not created, neither state is modified.
   const missingStatePath = path.join(tempRoot, 'state', 'missing.json');
-  const missingState = spawnSync(process.execPath, [script], {
-    cwd: tempRoot,
-    env: { ...process.env, REPORT_DATE: reportDate, NEWS_STATE_FILE: missingStatePath },
-    encoding: 'utf8',
-    timeout: 30000,
-  });
+  const missingState = runCli({ NEWS_STATE_FILE: missingStatePath, NEWS_VULN_STATE_FILE: vulnStatePath });
   assert.equal(missingState.status, 1);
   assert.match(missingState.stderr, /\[commit-state\] fatal: Seen state file not found/);
   await assert.rejects(() => fs.access(missingStatePath));
   assert.equal(await fs.readFile(statePath, 'utf8'), stateBytes);
+  assert.equal(await fs.readFile(vulnStatePath, 'utf8'), vulnStateBytes);
 
-  // Invalid calendar date: fatal before touching state.
-  const badDate = spawnSync(process.execPath, [script], {
-    cwd: tempRoot,
-    env: { ...process.env, REPORT_DATE: '2026-02-30', NEWS_STATE_FILE: statePath },
-    encoding: 'utf8',
-    timeout: 30000,
-  });
+  // Invalid calendar date: fatal before touching either state.
+  const badDate = runCli({ REPORT_DATE: '2026-02-30', NEWS_STATE_FILE: statePath, NEWS_VULN_STATE_FILE: vulnStatePath });
   assert.equal(badDate.status, 1);
   assert.match(badDate.stderr, /\[commit-state\] fatal: REPORT_DATE is not a valid calendar date: 2026-02-30/);
   assert.equal(await fs.readFile(statePath, 'utf8'), stateBytes);
+  assert.equal(await fs.readFile(vulnStatePath, 'utf8'), vulnStateBytes);
+
+  // Day 2: a broken/missing vulnerability state must stop the run during preflight,
+  // before the main state is committed for the new main raw items.
+  const day2Date = '2026-02-02';
+  const day2RawPath = path.join(tempRoot, 'raw', day2Date, 'raw.json');
+  const day2VulnRawPath = path.join(tempRoot, 'raw', day2Date, 'vulns.json');
+  await fs.mkdir(path.dirname(day2RawPath), { recursive: true });
+  const fNew = makeItem('https://example.com/cli-day2-new', 'CLI Day Two New Frontier Story');
+  const vNew = {
+    id: 'v-new',
+    cveId: 'CVE-2026-10003',
+    title: 'New Day Two Vulnerability Item',
+    advisoryUrl: 'https://example.com/advisory/day2-new',
+  };
+  await fs.writeFile(
+    day2RawPath,
+    JSON.stringify({ meta: { reportDate: day2Date }, frontier: [fNew], githubTop20: [], papers: [] }),
+    'utf8',
+  );
+  await fs.writeFile(
+    day2VulnRawPath,
+    JSON.stringify({ meta: { reportDate: day2Date, targetN: 1, counts: { vulns: 1 } }, vulns: [vNew] }),
+    'utf8',
+  );
+  const missingVulnStatePath = path.join(tempRoot, 'state', 'missing-vuln.json');
+  const missingVulnState = runCli({
+    REPORT_DATE: day2Date,
+    NEWS_STATE_FILE: statePath,
+    NEWS_VULN_STATE_FILE: missingVulnStatePath,
+  });
+  assert.equal(missingVulnState.status, 1);
+  assert.match(missingVulnState.stderr, /\[commit-state\] fatal: Vuln state file not found/);
+  await assert.rejects(() => fs.access(missingVulnStatePath));
+  assert.equal(await fs.readFile(statePath, 'utf8'), stateBytes, 'main state must not be committed when vuln preflight fails');
+  assert.equal(await fs.readFile(vulnStatePath, 'utf8'), vulnStateBytes);
+
+  // Day 2 succeeds once the vulnerability state is valid: both states add only the new keys.
+  const day2 = runCli({ REPORT_DATE: day2Date, NEWS_STATE_FILE: statePath, NEWS_VULN_STATE_FILE: vulnStatePath });
+  assert.equal(day2.status, 0, `stderr: ${day2.stderr}\nstdout: ${day2.stdout}`);
+  const fNewHashes = itemHashes(fNew);
+  const vNewHashes = vulnHashes(vNew);
+  assert.ok(
+    day2.stdout.includes(
+      `[commit-state] ${day2Date}: addedKeys=${fNewHashes.length} totalKeys=${expected.size + fNewHashes.length} items=1 unkeyed=0 counts=frontier:1,githubTop20:0,papers:0 state=${statePath}`,
+    ),
+    day2.stdout,
+  );
+  assert.ok(
+    day2.stdout.includes(
+      `[commit-state] vulns ${day2Date}: addedKeys=${vNewHashes.length} totalKeys=${expectedVuln.size + vNewHashes.length} items=1 state=${vulnStatePath}`,
+    ),
+    day2.stdout,
+  );
+  const day2Main = await loadSeenState(statePath);
+  for (const hash of expected) assert.equal(day2Main.seen[hash], reportDate);
+  for (const hash of fNewHashes) assert.equal(day2Main.seen[hash], day2Date);
+  const day2Vuln = await loadVulnState(vulnStatePath);
+  for (const hash of expectedVuln) assert.equal(day2Vuln.seen[hash], reportDate);
+  for (const hash of vNewHashes) assert.equal(day2Vuln.seen[hash], day2Date);
+  const day2StateBytes = await fs.readFile(statePath, 'utf8');
+  const day2VulnBytes = await fs.readFile(vulnStatePath, 'utf8');
+
+  // Day 3 raw main exists but vulns.json is missing: preflight fails and neither state changes.
+  const day3Date = '2026-02-03';
+  const day3RawPath = path.join(tempRoot, 'raw', day3Date, 'raw.json');
+  await fs.mkdir(path.dirname(day3RawPath), { recursive: true });
+  await fs.writeFile(
+    day3RawPath,
+    JSON.stringify({
+      meta: { reportDate: day3Date },
+      frontier: [makeItem('https://example.com/cli-day3-new', 'CLI Day Three New Frontier Story')],
+      githubTop20: [],
+      papers: [],
+    }),
+    'utf8',
+  );
+  const missingVulnRaw = runCli({
+    REPORT_DATE: day3Date,
+    NEWS_STATE_FILE: statePath,
+    NEWS_VULN_STATE_FILE: vulnStatePath,
+  });
+  assert.equal(missingVulnRaw.status, 1);
+  assert.match(missingVulnRaw.stderr, /\[commit-state\] fatal: Vulnerability raw report not found/);
+  assert.equal(await fs.readFile(statePath, 'utf8'), day2StateBytes);
+  assert.equal(await fs.readFile(vulnStatePath, 'utf8'), day2VulnBytes);
 });

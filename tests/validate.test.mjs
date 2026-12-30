@@ -1,699 +1,623 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import {
-  validateReport,
-  reportDateIn,
-  REQUIRED_H2,
-  LANGUAGE_HEADINGS,
-  TOTAL_SELECTION_LIMIT,
-  GLANCE_MIN_ENTRIES,
-  GLANCE_MAX_ENTRIES,
-  FRONTIER_MIN_CHINESE,
-  PAPER_MIN_CHINESE,
-  COMMUNITY_ENTRY_MIN_CHINESE,
-  OBSERVATION_MIN_CHINESE,
-  GITHUB_DESCRIPTION_MIN_CHINESE,
-  LENGTH_TARGET_MIN,
-  LENGTH_TARGET_MAX,
-  LENGTH_HARD_MIN,
-  LENGTH_HARD_MAX,
-  FRONTIER_LABELS,
-  PAPER_LABELS,
-  PAPER_OPTIONAL_LABELS,
-} from '../scripts/validate.mjs';
+import { validateReport } from '../scripts/validate.mjs';
 
 const DATE = '2026-12-30';
-const LANG_ORDER = ['zh', 'en', 'ja', 'ko'];
-const LANG_INFO = {
-  zh: { label: '中文社区', source: '机器之心' },
-  en: { label: '英语社区', source: 'Hacker News' },
-  ja: { label: '日语社区', source: 'Zenn' },
-  ko: { label: '韩语社区', source: 'GeekNews' },
-};
-const OBSERVATION =
-  '今日多条材料共同指向推理效率与部署成本这一主线，开源工具更新与论文评测从不同侧面回应了同一问题。' +
-  '与此同时，社区讨论更关注可复现基准、失败案例和真实运维开销，而不是发布时的峰值数字，这构成了效率叙事与落地验证之间的落差。' +
-  '对产品与研究团队而言，短期更值得跟踪的是独立复现、跨硬件表现以及成本曲线是否经得起真实负载检验。' +
-  '接下来应观察这些方法是否出现清晰边界说明和可复用评测，而不只是新一轮指标竞赛。';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function range(start, endInclusive) {
-  return Array.from({ length: endInclusive - start + 1 }, (_, index) => start + index);
-}
+const PAPER_BODY =
+  '论文提出一种新的训练目标与数据筛选方法，在多个公开基准上报告了稳定提升，适合关注高效训练与评测方法的研究者。';
+const FRONTIER_BODY =
+  '研究团队公布开放模型评测结果，在推理与代码任务上提供了可复现的对比数据，值得关注其在真实业务中的适用边界。';
+const GH_DESC =
+  '这是一个面向本地文档检索的开源工具，可离线构建知识库并支持中文问答，适合个人开发者快速验证想法。';
 
-function makeRaw({ counts, githubCount, paperCount, date = DATE }) {
+const SEVERITY_LABEL = { HIGH: '高', CRITICAL: '严重', MEDIUM: '中', LOW: '低', null: '未标注' };
+const EXPLOITED_LABEL = { true: '是', false: '否', null: '未知' };
+
+function buildScenario(options = {}) {
+  const targetN = options.targetN ?? 5;
+  const frontierCount = options.frontierCount ?? 3;
+  const paperCount = options.paperCount ?? 2;
+  const githubCount = options.githubCount ?? 2;
+  const vulnCount = options.vulnCount ?? 0;
+  const targetM = options.targetM ?? vulnCount;
+
+  const frontier = Array.from({ length: frontierCount }, (_, i) => ({
+    title: `开放模型发布第 ${i + 1} 项进展`,
+    url: `https://news.example.com/articles/${i + 1}`,
+    discussionUrl: `https://news.example.com/discuss/${i + 1}`,
+    sourceName: '测试来源',
+    summary: `Raw English summary for item ${i + 1}.`,
+  }));
+
+  const papers = Array.from({ length: paperCount }, (_, i) => ({
+    title: `Paper ${i + 1}`,
+    url: `https://arxiv.org/abs/2612.${10000 + i + 1}`,
+    summary: `Raw English abstract for paper ${i + 1}.`,
+    authors: [`Author ${i + 1}`],
+  }));
+
+  const githubItems = Array.from({ length: githubCount }, (_, i) => ({
+    fullName: `acme/tool-${i + 1}`,
+    url: `https://github.com/acme/tool-${i + 1}`,
+    summary: `Raw English repository description for tool ${i + 1}.`,
+    stars: 1000 + i,
+  }));
+
+  const githubTop20 =
+    githubCount > 0
+      ? [
+          {
+            title: `GitHub 当日 AI 项目 Top ${githubCount}`,
+            url: 'https://github.com/trending',
+            summary: 'Daily trending AI repositories.',
+            items: githubItems,
+          },
+        ]
+      : [];
+
+  const levelCycle = ['HIGH', 'CRITICAL', 'MEDIUM', 'LOW', null];
+  const exploitedCycle = [true, false, null];
+  const vulns = Array.from({ length: vulnCount }, (_, i) => {
+    const cveId = `CVE-2026-${1000 + i}`;
+    const ghsaId = `GHSA-2026-${String(i + 1).padStart(4, '0')}`;
+    return {
+      cveId,
+      ghsaId,
+      title: `测试产品第 ${i + 1} 个远程代码执行漏洞`,
+      url: `https://nvd.nist.gov/vuln/detail/${cveId}`,
+      advisoryUrl: `https://advisories.example.com/${ghsaId}`,
+      summary: `Raw vulnerability summary ${i + 1}.`,
+      knownExploited: exploitedCycle[i % 3],
+      severity: { level: levelCycle[i % 5], score: 8.1 },
+      remediation: '升级到 2.0 版本，或关闭公开接口作为临时缓解。',
+    };
+  });
+
   const raw = {
-    date,
-    meta: {
-      counts: {
-        frontier: Object.values(counts).reduce((sum, value) => sum + value, 0),
-        githubTop: githubCount,
-        papers: paperCount,
-        langs: { ...counts },
-      },
-    },
-    frontier: [],
-    githubTop20: [],
-    papers: [],
+    schemaVersion: 2,
+    meta: { reportDate: DATE, targetN },
+    frontier,
+    papers,
+    githubTop20,
   };
-  for (const lang of LANG_ORDER) {
-    for (let index = 0; index < (counts[lang] || 0); index += 1) {
-      raw.frontier.push({
-        sourceId: `source-${lang}`,
-        source: LANG_INFO[lang].source,
-        lang,
-        kind: 'news',
-        title: `Story ${lang}-${index + 1} on model tooling`,
-        url: `https://news.example/frontier/${lang}/${index + 1}`,
-        summary:
-          'The team released an update covering model capability, inference efficiency or developer tooling, with usage notes and partial performance details; developers tested it locally.',
-        publishedAt: date,
-        heat: `${100 - (index % 50)} points`,
-        discussionUrl: `https://forum.example/thread/${lang}/${index + 1}`,
-      });
-    }
-  }
-  for (let index = 0; index < githubCount; index += 1) {
-    const starsNumber = 12034 + index * 137;
-    raw.githubTop20.push({
-      rank: index + 1,
-      sourceId: 'github',
-      source: 'GitHub Trending',
-      lang: 'en',
-      kind: 'repo',
-      title: `example/project-${index + 1}`,
-      url: `https://github.com/example/project-${index + 1}`,
-      summary: 'A project for inference, tooling or engineering efficiency.',
-      publishedAt: date,
-      heat: `Trending #${index + 1}`,
-      stars: starsNumber.toLocaleString('en-US'),
-      starsToday: 100 + index,
-      language: ['Python', 'TypeScript', 'Rust', 'Go'][index % 4],
-      basis: `Trending #${index + 1} · +${100 + index} stars today`,
-      topics: ['ai', 'llm'],
-    });
-  }
-  for (let index = 0; index < paperCount; index += 1) {
-    raw.papers.push({
-      sourceId: 'arxiv',
-      source: 'arXiv',
-      lang: 'en',
-      kind: 'paper',
-      title: `Paper ${index + 1}: Efficient Model Reasoning`,
-      url: `https://arxiv.org/abs/2612.${String(10000 + index).padStart(5, '0')}`,
-      summary:
-        'The paper studies inference efficiency and reliability under limited compute, compares several baselines on public benchmarks and reports partial improvements and limitations.',
-      publishedAt: date,
-      heat: `#${index + 1}`,
-      organization: 'Fixture Lab',
-    });
-  }
-  return raw;
-}
+  const vulnsObj = {
+    meta: { reportDate: DATE, targetN: targetM },
+    vulns,
+  };
 
-function frontierOf(raw, lang) {
-  return raw.frontier.filter((item) => item.lang === lang);
-}
-
-function pick(raw, lang, indexes) {
-  const items = frontierOf(raw, lang);
-  return indexes.map((index) => {
-    assert.ok(items[index], `fixture missing frontier ${lang}[${index}]`);
-    return items[index];
-  });
-}
-
-function buildFrontierEntry(item, ordinal) {
-  const title = `AI 前沿观察第${ordinal}条：${item.source}报道的模型与工具更新`;
-  const core =
-    `据${item.source}摘要，这项更新涉及模型能力、推理效率或开发工具链，材料给出发布内容、使用方式以及部分性能描述，并提到已有开发者在本地或在线任务中试用。`;
-  const why =
-    '这可能影响需要自建推理服务、评估模型工具或控制调用成本的团队，但实际收益与适用边界仍需在真实负载与多硬件条件下复核。';
-  const heat = ordinal % 4 === 0 ? ` ｜ 热度：${item.heat}` : '';
-  return `${ordinal}. [${title}](${item.url})\n来源：${item.source} ｜ 时间：${item.publishedAt}${heat}\n核心内容：${core}\n为什么值得看：${why}`;
-}
-
-function buildPaperEntry(paper, ordinal) {
-  const title = `论文速读第${ordinal}篇：模型推理效率与可靠性研究`;
-  const question =
-    '这篇论文关注模型在长上下文任务中的推理效率与结果可靠性问题，尝试在计算成本受限的条件下改善表现。';
-  const method =
-    '作者提出一种把分阶段推理与缓存机制结合的方法，并在多个公开基准上与既有基线比较，同时报告不同规模模型下的实验结果。';
-  const conclusion =
-    '摘要报告该方法在部分基准上取得更好效果并降低推理开销，但具体提升幅度和适用条件仍需结合原文实验设置判断。';
-  const limitation =
-    ordinal % 2 === 0
-      ? '摘要未说明，需查阅原文验证。'
-      : '实验主要在英文基准上完成，跨语言与真实生产负载上的表现仍需进一步验证。';
-  const optional =
-    ordinal % 5 === 0 ? '\n值得关注：适合关注推理成本与评测可靠性的研究者参考（基于材料的判断）。' : '';
-  return `${ordinal}. [${title}](${paper.url})\n来源：arXiv ｜ 时间：${paper.publishedAt}\n研究问题：${question}\n方法核心：${method}\n主要结论：${conclusion}\n局限与注意：${limitation}${optional}`;
-}
-
-function buildGithubTable(items) {
-  const header = '| # | 项目 | Stars | 语言 | 是什么 / 为什么值得看 | 榜单依据 |';
-  const separator = '| --- | --- | --- | --- | --- | --- |';
-  const rows = items.map((item, index) => {
-    const description =
-      `该项目聚焦模型推理、开发工具或工程效率，材料显示其获得较多关注，适合关注 ${item.language} 生态与落地成本的开发者评估。`;
-    return `| ${index + 1} | [${item.title}](${item.url}) | ${item.stars} | ${item.language} | ${description} | ${item.basis} |`;
-  });
-  return [header, separator, ...rows].join('\n');
-}
-
-function buildCommunity(selections) {
-  const blocks = [];
-  for (const lang of LANG_ORDER) {
-    const selected = selections.find((entry) => entry.lang === lang)?.items || [];
-    const lines =
-      selected.length === 0
-        ? ['本次抓取暂无可用条目。']
-        : selected.map((item, index) => {
-            const title = `${LANG_INFO[lang].label}讨论第${index + 1}条：模型工具与工程实践`;
-            const point =
-              '开发者讨论集中在可复现基准、部署成本与失败案例，强调不要只看单一分数；这对准备选型和自建服务的工程团队有参考价值。';
-            return `- [${title}](${item.url})：${point}`;
-          });
-    blocks.push(`### ${LANG_INFO[lang].label}\n${lines.join('\n')}`);
-  }
-  return blocks.join('\n\n');
-}
-
-function buildReport({ raw, frontierItems, communitySelections, dataNote, date = DATE }) {
-  const preferredGlance = [
-    raw.papers[0],
-    raw.papers[1],
-    raw.papers[2],
-    raw.githubTop20[0],
-    raw.githubTop20[1],
-  ].filter(Boolean);
-  const glanceItems = (preferredGlance.length >= 3
-    ? preferredGlance
-    : [...preferredGlance, ...raw.frontier.slice(0, 4)]
-  ).slice(0, 5);
-  const sections = [
-    `# AI 每日简报｜${date}`,
-    '## 今日速览',
-    glanceItems
-      .map(
-        (item, index) =>
-          `- 材料索引${index + 1}显示当日模型、论文与工程实践多条线索并进，具体事实与影响见后文。[来源](${item.url})`,
-      )
-      .join('\n'),
-    '## AI 前沿动态',
-    frontierItems.map((item, index) => buildFrontierEntry(item, index + 1)).join('\n\n'),
-    '## GitHub AI 项目 Top 20',
-    buildGithubTable(raw.githubTop20),
-    '## AI 论文精选',
-    raw.papers.map((paper, index) => buildPaperEntry(paper, index + 1)).join('\n\n'),
-    '## 多语言技术社区观察',
-    buildCommunity(communitySelections),
-    '## 今日观察',
-    OBSERVATION,
-    dataNote,
-  ];
-  return `${sections.join('\n\n')}\n`;
-}
-
-function mainDataNote() {
-  return (
-    `> 数据说明：今日共精选 100 条（AI 前沿动态 47 条、GitHub AI 项目 13 条、AI 论文 20 篇、多语言技术社区 20 条），` +
-    `同一条目只计一次；材料来自 ${DATE} 抓取；已过滤历史已见与同轮重复内容，候选不足100条时按实际数量收录。`
-  );
-}
-
-function shortDataNote() {
-  return (
-    `> 数据说明：今日共精选 90 条（AI 前沿动态 59 条、GitHub AI 项目 10 条、AI 论文 15 篇、多语言技术社区 6 条），` +
-    `同一条目只计一次；材料来自 ${DATE} 抓取；已过滤历史已见与同轮重复内容；候选不足100条，实际收录 90 条（raw 可用 90 条，已全部收录，未凑数）。`
-  );
-}
-
-function buildMainFixture() {
-  const raw = makeRaw({ counts: { zh: 17, en: 43, ja: 17, ko: 10 }, githubCount: 13, paperCount: 20 });
-  const frontierItems = [
-    ...pick(raw, 'zh', range(0, 7)),
-    ...pick(raw, 'en', range(0, 25)),
-    ...pick(raw, 'ja', range(0, 7)),
-    ...pick(raw, 'ko', range(0, 4)),
-  ];
-  const communitySelections = [
-    { lang: 'zh', items: pick(raw, 'zh', range(12, 16)) },
-    { lang: 'en', items: pick(raw, 'en', range(38, 42)) },
-    { lang: 'ja', items: pick(raw, 'ja', range(12, 16)) },
-    { lang: 'ko', items: pick(raw, 'ko', range(5, 9)) },
-  ];
-  const report = buildReport({ raw, frontierItems, communitySelections, dataNote: mainDataNote() });
-  return { raw, frontierItems, communitySelections, report };
-}
-
-function buildShortageFixture() {
-  const raw = makeRaw({ counts: { zh: 20, en: 25, ja: 20, ko: 0 }, githubCount: 10, paperCount: 15 });
-  const frontierItems = [
-    ...pick(raw, 'zh', range(0, 17)),
-    ...pick(raw, 'en', range(0, 22)),
-    ...pick(raw, 'ja', range(0, 17)),
-  ];
-  const communitySelections = [
-    { lang: 'zh', items: pick(raw, 'zh', [18, 19]) },
-    { lang: 'en', items: pick(raw, 'en', [23, 24]) },
-    { lang: 'ja', items: pick(raw, 'ja', [18, 19]) },
-    { lang: 'ko', items: [] },
-  ];
-  const report = buildReport({ raw, frontierItems, communitySelections, dataNote: shortDataNote() });
-  return { raw, frontierItems, communitySelections, report };
-}
-
-const mainFixture = buildMainFixture();
-const shortageFixture = buildShortageFixture();
-
-function replaceInSection(report, heading, from, to) {
-  const start = report.indexOf(heading);
-  assert.notEqual(start, -1, `missing heading ${heading}`);
-  const next = report.indexOf('\n## ', start + heading.length);
-  const end = next === -1 ? report.length : next;
-  const block = report.slice(start, end);
-  assert.ok(block.includes(from), `missing "${from}" in ${heading}`);
-  return `${report.slice(0, start)}${block.replace(from, to)}${report.slice(end)}`;
-}
-
-function replaceGithubRow(report, rowNumber, transform) {
-  const lines = report.split('\n');
-  const index = lines.findIndex((line) => line.startsWith(`| ${rowNumber} |`));
-  assert.notEqual(index, -1, `missing GitHub row ${rowNumber}`);
-  lines[index] = transform(lines[index]);
-  return lines.join('\n');
-}
-
-function expectError(report, raw, pattern, date = DATE) {
-  const result = validateReport(report, { date, raw });
-  const matched = result.errors.some((error) => pattern.test(error));
+  const papersPicked = Math.min(paperCount, targetN);
+  const bundlePicked = githubCount > 0 && papersPicked + 1 <= targetN ? 1 : 0;
+  const frontierPicked = targetN - papersPicked - bundlePicked;
   assert.ok(
-    matched,
-    `expected error matching ${pattern}; got:\n${result.errors.join('\n') || '(none)'}`,
+    frontierPicked >= 0 && frontierPicked <= frontierCount,
+    `fixture 参数不自洽：N=${targetN}, papers=${paperCount}, github=${githubCount}, frontier=${frontierCount}`,
   );
+
+  const mainBlocks = [];
+  let n = 0;
+  for (let i = 0; i < papersPicked; i += 1) {
+    n += 1;
+    mainBlocks.push(`${n}. [论文第 ${i + 1} 篇提出新的训练方法](${papers[i].url})\n${PAPER_BODY}`);
+  }
+  if (bundlePicked) {
+    n += 1;
+    const gh = githubTop20[0];
+    const lines = [`${n}. [${gh.title}](${gh.url})`];
+    gh.items.forEach((it, j) => {
+      lines.push(`   ${j + 1}) [${it.fullName}](${it.url})：${GH_DESC}`);
+    });
+    mainBlocks.push(lines.join('\n'));
+  }
+  for (let i = 0; i < frontierPicked; i += 1) {
+    n += 1;
+    mainBlocks.push(`${n}. [研究团队发布开放模型评测结果](${frontier[i].url})\n${FRONTIER_BODY}`);
+  }
+
+  const breakdownParts = [];
+  if (papersPicked > 0) breakdownParts.push(`论文 ${papersPicked} 条`);
+  if (bundlePicked > 0) breakdownParts.push(`GitHub 项目合集 1 条（含 ${githubCount} 个项目）`);
+  if (frontierPicked > 0) breakdownParts.push(`其他重要动态 ${frontierPicked} 条`);
+  const breakdown = breakdownParts.length ? `（${breakdownParts.join('、')}）` : '';
+  let mainNote = `> 数据说明：${DATE}；主清单共精选 ${targetN} 条${breakdown}；来源为当日采集的新候选，已完成跨天与同轮去重，同一材料只计一次。`;
+  if (targetN < 100) {
+    mainNote = mainNote.replace('。', `；候选不足 100 条，按实际收录 ${targetN} 条，未凑数。`);
+  }
+
+  const vulnBlocks = vulns.map((v, i) => {
+    const sev = SEVERITY_LABEL[v.severity.level] ?? '未标注';
+    const exp = v.knownExploited === true ? '是' : v.knownExploited === false ? '否' : '未知';
+    return [
+      `V${i + 1}. [${v.cveId} ${v.title}](${v.advisoryUrl})`,
+      '- 是什么：攻击者可构造恶意请求触发远程代码执行，影响默认配置下运行的服务进程。',
+      '- 影响谁：使用受影响版本并开放默认网络监听的部署环境。',
+      `- 严重度：${sev}`,
+      `- 在野利用：${exp}`,
+      '- 修复：升级到 2.0 版本，或关闭公开接口作为临时缓解。',
+    ].join('\n');
+  });
+  const vulnSegment =
+    vulnCount === 0
+      ? [
+          '## 漏洞情报',
+          '',
+          '没有合格且未读的漏洞候选。',
+          '',
+          `> 数据说明：${DATE}；本日漏洞情报 0 条，合格候选不足，未凑数。`,
+        ].join('\n')
+      : [
+          '## 漏洞情报',
+          '',
+          vulnBlocks.join('\n\n'),
+          '',
+          `> 数据说明：${DATE}；本日漏洞情报 ${vulnCount} 条${vulnCount < 50 ? '（合格候选不足 50 条，未凑数）' : ''}；来源为当日三方公告并完成去重。`,
+        ].join('\n');
+
+  let report = `# AI 每日简报｜${DATE}`;
+  if (mainBlocks.length) report += `\n\n${mainBlocks.join('\n\n')}`;
+  report += `\n\n${mainNote}\n\n${vulnSegment}\n`;
+
+  return { raw, vulns: vulnsObj, report };
+}
+
+function smallFixture() {
+  return buildScenario({ targetN: 5, frontierCount: 3, paperCount: 2, githubCount: 2, vulnCount: 3 });
+}
+
+function validateFixture(fixture, report = fixture.report, extra = {}) {
+  return validateReport(report, { ...fixture, ...extra });
+}
+
+function assertValid(fixture) {
+  const result = validateFixture(fixture);
+  assert.deepEqual(result.errors, [], `期望通过，但报错：\n${result.errors.join('\n')}`);
   return result;
 }
 
-test('导出新契约常量与唯一模板标题', () => {
-  assert.deepEqual(REQUIRED_H2, [
-    '今日速览',
-    'AI 前沿动态',
-    'GitHub AI 项目 Top 20',
-    'AI 论文精选',
-    '多语言技术社区观察',
-    '今日观察',
-  ]);
-  assert.deepEqual(
-    LANGUAGE_HEADINGS.map((entry) => entry.title),
-    ['中文社区', '英语社区', '日语社区', '韩语社区'],
-  );
-  assert.equal(TOTAL_SELECTION_LIMIT, 100);
-  assert.equal(GLANCE_MIN_ENTRIES, 3);
-  assert.equal(GLANCE_MAX_ENTRIES, 8);
-  assert.equal(FRONTIER_MIN_CHINESE, 60);
-  assert.equal(PAPER_MIN_CHINESE, 85);
-  assert.equal(COMMUNITY_ENTRY_MIN_CHINESE, 30);
-  assert.equal(OBSERVATION_MIN_CHINESE, 60);
-  assert.equal(GITHUB_DESCRIPTION_MIN_CHINESE, 20);
-  assert.deepEqual([LENGTH_HARD_MIN, LENGTH_HARD_MAX], [5500, 22000]);
-  assert.deepEqual([LENGTH_TARGET_MIN, LENGTH_TARGET_MAX], [8000, 16000]);
-  assert.deepEqual(FRONTIER_LABELS, ['核心内容：', '为什么值得看：']);
-  assert.deepEqual(PAPER_LABELS, ['研究问题：', '方法核心：', '主要结论：', '局限与注意：']);
-  assert.deepEqual(PAPER_OPTIONAL_LABELS, ['值得关注：']);
-});
+function expectError(fixture, report, pattern) {
+  const result = validateFixture(fixture, report);
+  assert.ok(result.errors.length > 0, '期望报错，但校验通过');
+  if (pattern) {
+    assert.ok(
+      result.errors.some((message) => pattern.test(message)),
+      `未找到预期错误 ${pattern}；实际错误：\n${result.errors.join('\n')}`,
+    );
+  }
+  return result;
+}
 
-test('reportDateIn 按指定时区计算日期', () => {
-  const instant = new Date('2026-12-29T16:30:00Z');
-  assert.equal(reportDateIn('Asia/Shanghai', instant), '2026-12-30');
-  assert.equal(reportDateIn('UTC', instant), '2026-12-29');
-});
-
-test('合法报告：raw 120 条、精选恰好 100 条，全部校验通过', () => {
-  const result = validateReport(mainFixture.report, { date: DATE, raw: mainFixture.raw });
-  assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.warnings, []);
-  assert.deepEqual(result.stats.h2Titles, REQUIRED_H2);
-  assert.equal(result.stats.glanceEntries, 5);
-  assert.ok(result.stats.glanceLinks >= 3);
-  assert.equal(result.stats.frontierEntries, 47);
-  assert.equal(result.stats.frontierLinks, 47);
-  assert.equal(result.stats.githubRows, 13);
-  assert.equal(result.stats.githubExpected, 13);
-  assert.equal(result.stats.paperEntries, 20);
-  assert.equal(result.stats.paperLinks, 20);
-  assert.deepEqual(result.stats.languageEntries, { zh: 5, en: 5, ja: 5, ko: 5 });
-  assert.deepEqual(result.stats.languageLinks, { zh: 5, en: 5, ja: 5, ko: 5 });
-  assert.equal(result.stats.communityEntries, 20);
-  assert.equal(result.stats.rawTotal, 120);
-  assert.equal(result.stats.targetTotal, 100);
-  assert.equal(result.stats.totalSelected, 100);
-  assert.equal(result.stats.coveredRawItems, 100);
-  assert.equal(result.stats.unknownUrlCount, 0);
-  assert.equal(result.stats.observationSentences, 4);
-  assert.ok(
-    result.stats.chineseChars >= LENGTH_TARGET_MIN &&
-      result.stats.chineseChars <= LENGTH_TARGET_MAX,
-    `fixture 中文字符 ${result.stats.chineseChars} 应落在建议区间`,
-  );
-});
-
-test('合法短缺报告：raw 仅 90 条时全部收录，无该语种材料明确说明', () => {
-  const result = validateReport(shortageFixture.report, { date: DATE, raw: shortageFixture.raw });
-  assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.warnings, []);
-  assert.equal(result.stats.frontierEntries, 59);
-  assert.equal(result.stats.githubRows, 10);
-  assert.equal(result.stats.paperEntries, 15);
-  assert.equal(result.stats.communityEntries, 6);
-  assert.deepEqual(result.stats.languageEntries, { zh: 2, en: 2, ja: 2, ko: 0 });
-  assert.deepEqual(result.stats.languageLinks, { zh: 2, en: 2, ja: 2, ko: 0 });
-  assert.equal(result.stats.rawTotal, 90);
-  assert.equal(result.stats.targetTotal, 90);
-  assert.equal(result.stats.totalSelected, 90);
-  assert.equal(result.stats.coveredRawItems, 90);
-  assert.ok(
-    result.stats.chineseChars >= LENGTH_TARGET_MIN &&
-      result.stats.chineseChars <= LENGTH_TARGET_MAX,
-    `fixture 中文字符 ${result.stats.chineseChars} 应落在建议区间`,
-  );
-});
-
-test('总数不符：少一条条目会报目标数与实际数', () => {
-  // 直接删除最后一个前沿条目的标题与正文，保持其他结构完整。
-  const withoutLast = mainFixture.report.replace(
-    /\n\n47\. \[[\s\S]*?(?=\n\n## GitHub AI 项目 Top 20)/,
-    '',
-  );
-  const result = validateReport(withoutLast, { date: DATE, raw: mainFixture.raw });
-  assert.ok(result.errors.some((error) => /精选条目总数必须严格等于目标 100 条/.test(error)));
-  assert.ok(result.errors.some((error) => /当前合计 99 条/.test(error)));
-});
-
-test('总数超出：多一条编号条目会失败（不被链接数掩盖）', () => {
-  const extra = `\n\n48. [额外条目](${mainFixture.raw.frontier[0].url})\n来源：测试 ｜ 时间：${DATE}\n核心内容：这是一条用于验证数量上限的额外内容，包含足够多的中文事实描述与背景说明，方便测试条目计数。\n为什么值得看：这条额外条目用于验证总量不超过一百条，并检查校验器按编号条目而不是按链接数量计算。`;
-  const report = mainFixture.report.replace(/(\n\n## GitHub AI 项目 Top 20)/, `${extra}$1`);
-  const result = validateReport(report, { date: DATE, raw: mainFixture.raw });
-  assert.ok(result.errors.some((error) => /当前合计 101 条/.test(error)));
-});
-
-test('候选不足 100 条时漏收 raw 条目与重复 raw 条目都失败', () => {
-  const first = shortageFixture.frontierItems[0];
-  const second = shortageFixture.frontierItems[1];
-  // 用第二项的 discussionUrl 替换第一项的主链接：页面链接不同，但 raw item 相同。
-  const report = replaceInSection(
-    shortageFixture.report,
-    '## AI 前沿动态',
-    first.url,
-    second.discussionUrl,
-  );
-  const result = validateReport(report, { date: DATE, raw: shortageFixture.raw });
-  assert.equal(result.stats.totalSelected, 90);
-  assert.ok(
-    result.errors.some((error) => /同一条 raw 条目被多个选中条目重复计数/.test(error)),
-    `expected duplicate raw error, got:\n${result.errors.join('\n')}`,
-  );
-  assert.ok(
-    result.errors.some((error) => /当日候选不足 100 条（raw 共 90 条），必须全部收录/.test(error)),
-    `expected shortfall coverage error, got:\n${result.errors.join('\n')}`,
-  );
-  assert.ok(result.errors.some((error) => /当前遗漏/.test(error)));
-});
-
-test('跨条目重复主链接（同一 URL）被拒绝', () => {
-  const [first, second] = mainFixture.frontierItems;
-  const report = replaceInSection(mainFixture.report, '## AI 前沿动态', first.url, second.url);
-  const result = validateReport(report, { date: DATE, raw: mainFixture.raw });
-  assert.ok(result.errors.some((error) => /跨条目重复使用主链接/.test(error)));
-  assert.ok(result.errors.some((error) => /同一条 raw 条目被多个选中条目重复计数/.test(error)));
-});
-
-test('候选超过 100 条时支持同事件多来源合并，仍只计 1 条并保留补充来源链接', () => {
-  const supplement = pick(mainFixture.raw, 'en', [26])[0];
-  const report = replaceInSection(
-    mainFixture.report,
-    '## AI 前沿动态',
-    `来源：机器之心 ｜ 时间：${DATE}`,
-    `来源：机器之心 ｜ 时间：${DATE} ｜ 补充来源：[补充报道](${supplement.url})`,
-  );
-  const result = validateReport(report, { date: DATE, raw: mainFixture.raw });
-  assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.warnings, []);
-  assert.equal(result.stats.frontierEntries, 47);
-  assert.equal(result.stats.totalSelected, 100);
-  assert.equal(result.stats.coveredRawItems, 101);
-});
-
-test('缺少二级标题或额外二级标题均被拒绝', () => {
-  const missing = mainFixture.report.replace('## 今日观察', '## 补充观察');
-  const missingResult = validateReport(missing, { date: DATE, raw: mainFixture.raw });
-  assert.ok(missingResult.errors.some((error) => /二级标题必须依次为/.test(error)));
-  assert.ok(missingResult.errors.some((error) => /缺少二级标题：## 今日观察/.test(error)));
-
-  const extra = mainFixture.report.replace(
-    '## 今日观察\n\n',
-    '## 额外板块\n\n这里是不允许出现的额外章节内容。\n\n## 今日观察\n\n',
-  );
-  const extraResult = validateReport(extra, { date: DATE, raw: mainFixture.raw });
-  assert.ok(extraResult.errors.some((error) => /二级标题必须依次为/.test(error)));
-});
-
-test('社区以外不允许三级标题，任何位置不允许四级及以上标题', () => {
-  const badH3 = mainFixture.report.replace(
-    '## AI 前沿动态\n\n',
-    '## AI 前沿动态\n\n### 额外小节\n\n这是不在多语言社区下的三级标题内容。\n\n',
-  );
-  const h3Result = validateReport(badH3, { date: DATE, raw: mainFixture.raw });
-  assert.ok(h3Result.errors.some((error) => /三级标题只能用于/.test(error)));
-
-  const badH4 = mainFixture.report.replace(
-    '## 今日观察\n\n',
-    '## 今日观察\n\n#### 四级标题\n\n',
-  );
-  const h4Result = validateReport(badH4, { date: DATE, raw: mainFixture.raw });
-  assert.ok(h4Result.errors.some((error) => /不允许四级及以上标题/.test(error)));
-});
-
-test('AI 前沿动态缺少必填标签、标签不独立成行会被拒绝', () => {
-  const missing = replaceInSection(
-    mainFixture.report,
-    '## AI 前沿动态',
-    '为什么值得看：',
-    '补充说明：',
-  );
-  expectError(missing, mainFixture.raw, /缺少必填标签“为什么值得看：”/);
-
-  const missingCore = replaceInSection(mainFixture.report, '## AI 前沿动态', '核心内容：', '内容：');
-  expectError(missingCore, mainFixture.raw, /缺少必填标签“核心内容：”/);
-
-  const inlineBroken = mainFixture.report.replace(
-    /核心内容：据([^\n]+)/,
-    '前缀文字 核心内容：据$1',
-  );
-  expectError(inlineBroken, mainFixture.raw, /必须独立成行/);
-});
-
-test('AI 前沿动态来源行缺少时间标签被拒绝', () => {
-  const report = mainFixture.report.replace(/(来源：[^｜\n]+) ｜ 时间：[^｜\n]+/, '$1');
-  expectError(report, mainFixture.raw, /来源行缺少时间标签/);
-});
-
-test('AI 前沿动态深度不足（汉字数低于 60）被拒绝', () => {
-  const report = mainFixture.report.replace(
-    /(核心内容：)[^\n]+(\n为什么值得看：)[^\n]+/,
-    '$1太短。$2也短。',
-  );
-  const result = expectError(report, mainFixture.raw, /核心字段过短/);
-  assert.ok(result.errors.some((error) => /至少 60/.test(error)));
-});
-
-test('AI 前沿动态标题必须为规定格式且编号连续递增', () => {
-  const bold = mainFixture.report.replace(
-    /^1\. \[([^\]]+)\]\(([^)]+)\)$/m,
-    '1. **[$1]($2)**',
-  );
-  expectError(bold, mainFixture.raw, /标题行必须为“数字\. \[中文标题\]\(原文链接\)”格式/);
-
-  const numbering = replaceInSection(
-    mainFixture.report,
-    '## AI 前沿动态',
-    '1. [AI 前沿观察第1条',
-    '2. [AI 前沿观察第1条',
-  );
-  expectError(numbering, mainFixture.raw, /编号必须从 1 开始依次递增/);
-});
-
-test('AI 前沿动态中的非 raw 链接被拒绝', () => {
-  const report = replaceInSection(
-    mainFixture.report,
-    '## AI 前沿动态',
-    mainFixture.frontierItems[0].url,
-    'https://fake.example/ghost-story',
-  );
-  const result = expectError(report, mainFixture.raw, /报告含材料之外的链接/);
-  assert.ok(result.errors.some((error) => /没有引用任何当日 raw 条目链接/.test(error)));
-});
-
-test('AI 论文精选缺少必填标签、非 raw.papers 主链接、深度不足均被拒绝', () => {
-  const missing = replaceInSection(
-    mainFixture.report,
-    '## AI 论文精选',
-    '研究问题：',
-    '问题背景：',
-  );
-  expectError(missing, mainFixture.raw, /缺少必填标签“研究问题：”/);
-
-  const wrongSource = replaceInSection(
-    mainFixture.report,
-    '## AI 论文精选',
-    mainFixture.raw.papers[0].url,
-    mainFixture.frontierItems[0].url,
-  );
-  expectError(wrongSource, mainFixture.raw, /主链接必须来自当日 raw\.papers 材料/);
-
-  const short = mainFixture.report.replace(
-    /(研究问题：)[^\n]+\n(方法核心：)[^\n]+\n(主要结论：)[^\n]+\n(局限与注意：)[^\n]+/,
-    '$1短。$2短。$3短。$4短。',
-  );
-  const result = expectError(short, mainFixture.raw, /四个必填字段内容过短/);
-  assert.ok(result.errors.some((error) => /至少 85/.test(error)));
-});
-
-test('AI 论文精选缺少来源时间、标题行格式错误被拒绝', () => {
-  const noTime = replaceInSection(
-    mainFixture.report,
-    '## AI 论文精选',
-    '来源：arXiv ｜ 时间：',
-    '来源：arXiv ｜ ',
-  );
-  expectError(noTime, mainFixture.raw, /来源行缺少时间标签/);
-
-  const badFormat = mainFixture.report.replace(
-    /^20\. \[([^\]]+)\]\(([^)]+)\)$/m,
-    '20. [$1]($2) 直接跟了额外文字',
-  );
-  expectError(badFormat, mainFixture.raw, /标题行必须为“数字\. \[中文标题\]\(原文链接\)”格式/);
-});
-
-test('GitHub 表格删行、改 Stars、描述过短均被拒绝', () => {
-  const lastRow = `| ${mainFixture.raw.githubTop20.length} |`;
-  const removed = mainFixture.report
-    .split('\n')
-    .filter((line) => !line.startsWith(lastRow))
-    .join('\n');
-  expectError(
-    removed,
-    mainFixture.raw,
-    /GitHub 表格必须恰好覆盖材料中的 13 个项目，当前 12 行/,
-  );
-
-  const wrongStars = replaceGithubRow(mainFixture.report, 1, (line) =>
-    line.replace(/(\) \| )[\d,]+( \|)/, (match, left, right) => `${left}999${right}`),
-  );
-  expectError(wrongStars, mainFixture.raw, /Stars 应为/);
-
-  const shallowDescription = replaceGithubRow(mainFixture.report, 1, (line) => {
-    const cells = line.split('|');
-    cells[5] = ' 很好 ';
-    return cells.join('|');
+test('合法：100 条主清单 + 50 条漏洞通过，统计口径正确', () => {
+  const fixture = buildScenario({
+    targetN: 100,
+    frontierCount: 80,
+    paperCount: 25,
+    githubCount: 20,
+    vulnCount: 50,
   });
-  const result = expectError(shallowDescription, mainFixture.raw, /描述过短/);
-  assert.ok(result.errors.some((error) => /至少 20/.test(error)));
+  const result = assertValid(fixture);
+  assert.equal(result.stats.targetN, 100);
+  assert.equal(result.stats.mainEntries, 100);
+  assert.equal(result.stats.paperEntries, 25);
+  assert.equal(result.stats.paperMinimum, 20);
+  assert.equal(result.stats.githubExpected, 20);
+  assert.equal(result.stats.githubItems, 20);
+  assert.equal(result.stats.vulnEntries, 50);
+  assert.equal(result.stats.vulnTarget, 50);
+  assert.equal(result.warnings.length, 0);
 });
 
-test('社区链接跨语种被拒绝，且不能只贴标题', () => {
-  const zhItem = mainFixture.communitySelections.find((entry) => entry.lang === 'zh').items[0];
-  const omittedEnItem = pick(mainFixture.raw, 'en', [26])[0];
-  const crossLang = replaceInSection(
-    mainFixture.report,
-    '## 多语言技术社区观察',
-    zhItem.url,
-    omittedEnItem.url,
-  );
-  expectError(
-    crossLang,
-    mainFixture.raw,
-    /不属于本语种 raw\.frontier 材料（中文社区只能使用 lang=zh 的 raw\.frontier URL）/,
-  );
-
-  const titleOnly = mainFixture.report.replace(
-    /(- \[[^\]]+\]\([^)]+\)：)[^\n]+/,
-    '$1太短。',
-  );
-  const result = expectError(titleOnly, mainFixture.raw, /内容过短/);
-  assert.ok(result.errors.some((error) => /至少 30/.test(error)));
-});
-
-test('raw 有该语种材料时社区不能用“暂无”占位', () => {
-  const report = mainFixture.report.replace(
-    /### 韩语社区\n[\s\S]*?(?=\n\n## 今日观察)/,
-    '### 韩语社区\n本次抓取暂无可用条目。',
-  );
-  const result = expectError(report, mainFixture.raw, /韩语社区至少应有 1 条列表条目/);
-  assert.ok(result.errors.some((error) => /材料有 10 条该语种 raw\.frontier 条目/.test(error)));
-});
-
-test('今日速览少于 3 条或链接不足时失败', () => {
-  const report = mainFixture.report.replace(
-    /(## 今日速览\n\n)[\s\S]*?(\n\n## AI 前沿动态)/,
-    `$1- 只有一条索引要点。[来源](${mainFixture.raw.papers[0].url})$2`,
-  );
-  const result = validateReport(report, { date: DATE, raw: mainFixture.raw });
-  assert.ok(result.errors.some((error) => /今日速览必须有 3–8 条索引式要点/.test(error)));
-  assert.ok(result.errors.some((error) => /今日速览的原文链接过少（至少 3 个/.test(error)));
-});
-
-test('今日观察必须 3–5 句且不少于 60 个汉字', () => {
-  const report = mainFixture.report.replace(
-    /(## 今日观察\n\n)[\s\S]*?(\n\n> 数据说明：)/,
-    '$1太短。$2',
-  );
-  const result = validateReport(report, { date: DATE, raw: mainFixture.raw });
-  assert.ok(result.errors.some((error) => /今日观察过短/.test(error)));
-  assert.ok(result.errors.some((error) => /今日观察必须为 3–5 句分析/.test(error)));
-});
-
-test('数据说明的精选总数、日期与末行位置会被校验', () => {
-  const wrongCount = mainFixture.report.replace('共精选 100 条', '共精选 99 条');
-  expectError(wrongCount, mainFixture.raw, /数据说明写“共精选 99 条”，但实际统计选中 100 条/);
-
-  const wrongDate = mainFixture.report.replace(`材料来自 ${DATE} 抓取`, '材料来自 2026-12-29 抓取');
-  const result = expectError(wrongDate, mainFixture.raw, /数据说明未写明报告日期/);
-
-  const trailing = `${mainFixture.report}\n这里多了一段结语，导致数据说明不再是最后一行。\n`;
-  expectError(trailing, mainFixture.raw, /最后一行必须是以“> 数据说明：”开头的数据说明/);
-  assert.ok(result.errors.length > 0);
-});
-
-test('空报告、日期错误、占位日期、代码围栏被拒绝', () => {
-  const empty = validateReport('', { date: DATE, raw: mainFixture.raw });
-  assert.deepEqual(empty.errors, ['报告内容为空']);
-
-  const wrongTitleDate = mainFixture.report.replace(`# AI 每日简报｜${DATE}`, '# AI 每日简报｜2026-12-29');
-  expectError(wrongTitleDate, mainFixture.raw, /日报日期与目标日期 2026-12-30 不一致/);
-
-  const placeholder = mainFixture.report.replace(`# AI 每日简报｜${DATE}`, '# AI 每日简报｜YYYY-MM-DD');
-  expectError(placeholder, mainFixture.raw, /占位日期 YYYY-MM-DD/);
-
-  const fenced = `${mainFixture.report.replace('## 今日速览\n\n', '## 今日速览\n\n```text\n')}\n`;
-  expectError(fenced, mainFixture.raw, /代码围栏/);
-});
-
-test('长度硬限下界 5,500 生效（常量区间 5,500–22,000）', () => {
-  // 构造一份仅含 2 条 raw 的极短报告，确认给出硬下限错误而不是悄悄放过。
-  const tinyRaw = makeRaw({ counts: { zh: 1, en: 1, ja: 0, ko: 0 }, githubCount: 0, paperCount: 0 });
-  const report = buildReport({
-    raw: tinyRaw,
-    frontierItems: [tinyRaw.frontier[0]],
-    communitySelections: [
-      { lang: 'zh', items: [] },
-      { lang: 'en', items: [tinyRaw.frontier[1]] },
-      { lang: 'ja', items: [] },
-      { lang: 'ko', items: [] },
-    ],
-    dataNote: `> 数据说明：今日共精选 2 条（AI 前沿动态 1 条、GitHub AI 项目 0 条、AI 论文 0 篇、多语言技术社区 1 条），材料来自 ${DATE} 抓取；候选不足100条，实际收录 2 条（已全部收录）。`,
+test('合法：候选不足时按实际条数、论文不足 20 仅覆盖全部、漏洞不足 50 均通过', () => {
+  const fixture = buildScenario({
+    targetN: 5,
+    frontierCount: 3,
+    paperCount: 2,
+    githubCount: 2,
+    vulnCount: 3,
   });
-  const result = validateReport(report, { date: DATE, raw: tinyRaw });
-  assert.ok(result.errors.some((error) => /报告正文过短/.test(error)));
-  assert.ok(result.errors.some((error) => /硬下限 5500/.test(error)));
+  const result = assertValid(fixture);
+  assert.equal(result.stats.mainEntries, 5);
+  assert.equal(result.stats.paperEntries, 2);
+  assert.equal(result.stats.paperMinimum, 2);
+  assert.equal(result.stats.githubItems, 2);
+  assert.equal(result.stats.vulnEntries, 3);
+  assert.equal(result.stats.vulnTarget, 3);
+});
+
+test('合法：raw.vulns 为空时 M=0 空漏洞段通过', () => {
+  const fixture = buildScenario({ targetN: 3, frontierCount: 2, paperCount: 1, githubCount: 1, vulnCount: 0 });
+  const result = assertValid(fixture);
+  assert.equal(result.stats.mainEntries, 3);
+  assert.equal(result.stats.vulnEntries, 0);
+  assert.equal(result.stats.vulnTarget, 0);
+  assert.match(fixture.report, /## 漏洞情报[\s\S]*没有合格且未读的漏洞候选/);
+});
+
+test('合法：N=0 的空日报结构通过（只有标题、数据说明与空漏洞段）', () => {
+  const fixture = buildScenario({ targetN: 0, frontierCount: 0, paperCount: 0, githubCount: 0, vulnCount: 0 });
+  const result = assertValid(fixture);
+  assert.equal(result.stats.mainEntries, 0);
+  assert.equal(result.stats.targetN, 0);
+  assert.equal(result.stats.paperMinimum, 0);
+  assert.equal(result.stats.githubExpected, 0);
+  assert.equal(result.stats.vulnEntries, 0);
+});
+
+test('合法：GitHub G=13 与 G=0 均可；G=0 时不出现 GitHub 合集', () => {
+  const withGithub = buildScenario({
+    targetN: 30,
+    frontierCount: 20,
+    paperCount: 20,
+    githubCount: 13,
+    vulnCount: 1,
+  });
+  const r1 = assertValid(withGithub);
+  assert.equal(r1.stats.githubExpected, 13);
+  assert.equal(r1.stats.githubItems, 13);
+  assert.equal(r1.stats.paperEntries, 20);
+
+  const noGithub = buildScenario({ targetN: 4, frontierCount: 2, paperCount: 2, githubCount: 0, vulnCount: 0 });
+  const r0 = assertValid(noGithub);
+  assert.equal(r0.stats.githubExpected, 0);
+  assert.equal(r0.stats.githubItems, 0);
+  assert.equal(r0.stats.mainEntries, 4);
+});
+
+test('主清单：缺条目或条目数不等于 raw.meta.targetN 时报错', () => {
+  const fixture = smallFixture();
+  const missingLast = fixture.report.replace(/\n\n5\. [\s\S]*?(?=\n\n> 数据说明：)/, '');
+  expectError(fixture, missingLast, /主清单条目数必须精确等于 raw\.meta\.targetN=5 条，当前实际为 4 条/);
+
+  const tooMany = smallFixture();
+  tooMany.raw.meta.targetN = 4;
+  expectError(tooMany, tooMany.report, /主清单条目数必须精确等于 raw\.meta\.targetN=4 条，当前实际为 5 条/);
+
+  const overLimit = smallFixture();
+  overLimit.raw.meta.targetN = 101;
+  const r = expectError(overLimit, overLimit.report, /targetN=101 超过主清单上限 100/);
+  assert.ok(r.errors.some((e) => /主清单条目数必须精确等于 raw\.meta\.targetN=101 条，当前实际为 5 条/.test(e)));
+});
+
+test('主清单：编号跳号、重复或断号时报错', () => {
+  const fixture = smallFixture();
+  const duplicate = fixture.report.replace('\n3. [', '\n4. [');
+  expectError(fixture, duplicate, /主清单编号必须从 1 开始连续递增：第 3 条实际编号为 4（应为 3）/);
+  expectError(fixture, fixture.report.replace('\n2. [', '\n7. ['), /主清单编号必须从 1 开始连续递增/);
+});
+
+test('论文：候选 20 篇至少选 20 篇；少于 20 时按 min(20,P) 自适应', () => {
+  const fixture = buildScenario({
+    targetN: 100,
+    frontierCount: 100,
+    paperCount: 20,
+    githubCount: 0,
+    vulnCount: 1,
+  });
+  const baseline = assertValid(fixture);
+  assert.equal(baseline.stats.paperEntries, 20);
+  assert.equal(baseline.stats.paperMinimum, 20);
+
+  const unusedFrontierUrl = fixture.raw.frontier[99].url;
+  const downgraded = fixture.report.replace(
+    /(1\. \[论文第 1 篇[^\]]*\]\()[^)]+\)/,
+    `$1${unusedFrontierUrl})`,
+  );
+  assert.notEqual(downgraded, fixture.report);
+  const r = expectError(fixture, downgraded, /主清单论文条目不足：.*只有 19 条.*min\(20, raw\.papers\.length\)=20 条/);
+  assert.equal(r.stats.paperEntries, 19);
+  assert.equal(r.stats.paperMinimum, 20);
+
+  const few = buildScenario({
+    targetN: 20,
+    frontierCount: 20,
+    paperCount: 5,
+    githubCount: 0,
+    vulnCount: 1,
+  });
+  const fewResult = assertValid(few);
+  assert.equal(fewResult.stats.paperEntries, 5);
+  assert.equal(fewResult.stats.paperMinimum, 5);
+
+  const fewDowngraded = few.report.replace(
+    /(1\. \[论文第 1 篇[^\]]*\]\()[^)]+\)/,
+    `$1${few.raw.frontier[19].url})`,
+  );
+  const r2 = expectError(few, fewDowngraded, /主清单论文条目不足：.*只有 4 条.*min\(20, raw\.papers\.length\)=5 条/);
+  assert.equal(r2.stats.paperEntries, 4);
+});
+
+test('GitHub 合集：顺序/名称、子项数量、中文说明、复制 raw、重复合集都会被拦截', () => {
+  const fixture = smallFixture();
+  const bundleBlock = (() => {
+    const gh = fixture.raw.githubTop20[0];
+    return [
+      `3. [${gh.title}](${gh.url})`,
+      ...gh.items.map((it, j) => `   ${j + 1}) [${it.fullName}](${it.url})：${GH_DESC}`),
+    ].join('\n');
+  })();
+
+  const swapped = fixture.report
+    .replace(
+      '   1) [acme/tool-1](https://github.com/acme/tool-1)：',
+      '   1) [acme/tool-2](https://github.com/acme/tool-2)：',
+    )
+    .replace(
+      '   2) [acme/tool-2](https://github.com/acme/tool-2)：',
+      '   2) [acme/tool-1](https://github.com/acme/tool-1)：',
+    );
+  expectError(fixture, swapped, /名称与 raw 不一致/);
+
+  const missingSub = fixture.report.replace(/\n   2\) \[acme\/tool-2\][^\n]*/, '');
+  expectError(fixture, missingSub, /GitHub 合集子项数量应为 2 个/);
+
+  const shortDesc = fixture.report.replace(
+    /(   1\) \[acme\/tool-1\]\(https:\/\/github\.com\/acme\/tool-1\)：)[^\n]+/,
+    '$1太短',
+  );
+  expectError(fixture, shortDesc, /中文说明不足/);
+
+  const copied = smallFixture();
+  copied.raw.githubTop20[0].items[0].summary = GH_DESC;
+  expectError(copied, copied.report, /直接复制了 raw 描述/);
+
+  const duplicated = fixture.report.replace('\n\n> 数据说明：', `\n\n${bundleBlock}\n\n> 数据说明：`);
+  const r = validateFixture(fixture, duplicated);
+  assert.ok(r.errors.some((e) => /GitHub 项目合集应恰好 1 条/.test(e)), r.errors.join('\n'));
+
+  const noGithub = buildScenario({ targetN: 4, frontierCount: 2, paperCount: 2, githubCount: 0, vulnCount: 0 });
+  const fake = noGithub.report.replace('1. [论文第 1 篇提出新的训练方法]', '1. [GitHub 当日 AI 项目 Top 5]');
+  expectError(noGithub, fake, /疑似 GitHub 项目合集，但 raw\.githubTop20 为空/);
+});
+
+test('正文质量启发式：过短、缺正文、无句末标点、英文标题、占位/标签都会报错', () => {
+  const fixture = smallFixture();
+  const short = fixture.report.replace(/(1\. \[[^\n]+\]\([^)]+\)\n)[^\n]+/, '$1太短。');
+  expectError(fixture, short, /正文过短/);
+
+  const missing = fixture.report.replace(/(1\. \[[^\n]+\]\([^)]+\)\n)[^\n]+/, '$1');
+  expectError(fixture, missing, /缺少正文/);
+
+  const noStop = fixture.report.replace(
+    PAPER_BODY,
+    '论文提出一种新的训练目标与数据筛选方法，在多个公开基准上报告了稳定提升没有句号',
+  );
+  expectError(fixture, noStop, /句末标点/);
+
+  const englishTitle = fixture.report.replace(
+    '1. [论文第 1 篇提出新的训练方法]',
+    '1. [OpenAI releases a new training method]',
+  );
+  expectError(fixture, englishTitle, /标题必须为中文标题/);
+
+  const placeholder = fixture.report.replace(FRONTIER_BODY, `${FRONTIER_BODY}材料未说明更多细节。`);
+  expectError(fixture, placeholder, /占位或元话语/);
+
+  const oldLabel = fixture.report.replace(
+    /(1\. \[[^\n]+\]\([^)]+\)\n)/,
+    '$1核心事实：这是一条被放回旧模板的固定字段行。\n',
+  );
+  expectError(fixture, oldLabel, /固定字段标签/);
+
+  const taggedTitle = fixture.report.replace('1. [论文第 1 篇提出新的训练方法]', '1. [【论文】论文第 1 篇提出新的训练方法]');
+  expectError(fixture, taggedTitle, /标题不得带分类\/话题标签/);
+});
+
+test('结构：表格、额外 H2/H3、分组小标题、旧板块名、代码块都不被容忍', () => {
+  const fixture = smallFixture();
+  const table = fixture.report.replace(
+    `# AI 每日简报｜${DATE}`,
+    `# AI 每日简报｜${DATE}\n\n| 栏目 | 内容 |\n| --- | --- |`,
+  );
+  expectError(fixture, table, /表格/);
+
+  const extraH2 = fixture.report.replace('\n\n1. [', '\n\n## 今日速览\n\n1. [');
+  const rH2 = expectError(fixture, extraH2, /额外标题/);
+  assert.ok(rH2.errors.some((e) => /旧板块/.test(e)));
+
+  const h3 = fixture.report.replace('\n\n1. [', '\n\n### 中文社区\n\n1. [');
+  expectError(fixture, h3, /三级及以下标题/);
+
+  const groupLabel = fixture.report.replace('\n\n1. [', '\n\nAI 前沿动态\n\n1. [');
+  expectError(fixture, groupLabel, /分组小标题|旧板块/);
+
+  const oldBlock = fixture.report.replace('\n\n1. [', '\n\n> 今日观察：今天很重要。\n\n1. [');
+  expectError(fixture, oldBlock, /旧板块|引用块/);
+
+  const code = fixture.report.replace('\n\n1. [', '\n\n```text\nhello\n```\n\n1. [');
+  expectError(fixture, code, /代码块/);
+});
+
+test('引用：主条目链接必须来自 raw；允许 raw 中的第二链接；禁止裸 URL', () => {
+  const fixture = smallFixture();
+  const unknown = fixture.report.replace(/(1\. \[[^\]]+\])\([^)]+\)/, '$1(https://evil.example.com/bad)');
+  expectError(fixture, unknown, /raw 之外的链接/);
+
+  const bare = fixture.report.replace(
+    FRONTIER_BODY,
+    `${FRONTIER_BODY} 详情见 https://evil.example.com/bare。`,
+  );
+  expectError(fixture, bare, /裸 URL/);
+
+  const withSecondLink = fixture.report.replace(
+    `\n\n5. [`,
+    `\n相关讨论见[原始讨论](${fixture.raw.frontier[0].discussionUrl})。\n\n5. [`,
+  );
+  assertValid({ ...fixture, report: withSecondLink });
+
+  const badVulnLink = fixture.report.replace(
+    `https://advisories.example.com/${fixture.vulns.vulns[0].ghsaId}`,
+    'https://evil.example.com/v',
+  );
+  const rV = expectError(fixture, badVulnLink, /漏洞情报第 \d+ 行含 raw 之外的链接/);
+  assert.ok(rV.errors.some((e) => /至少需要一个指向 raw\.vulns 原始公告的链接/.test(e)));
+});
+
+test('数据说明：位置/缺失被检查；不足 100 条须说明，允许在开头或末尾说明', () => {
+  const fixture = smallFixture();
+  const noMainNote = fixture.report.replace(/\n\n> 数据说明：[^\n]*\n\n## 漏洞情报/, '\n\n## 漏洞情报');
+  expectError(fixture, noMainNote, /主清单末尾缺少数据说明/);
+
+  const noVulnNote = fixture.report.replace(/\n\n> 数据说明：[^\n]*\n?$/, '\n');
+  expectError(fixture, noVulnNote, /漏洞情报末尾缺少数据说明/);
+
+  const silentShortage = fixture.report.replace(/；候选不足 100 条[^。]*。/, '。');
+  expectError(fixture, silentShortage, /须用一句平实说明交代候选不足/);
+
+  const openingShortage = silentShortage.replace(
+    /(# AI 每日简报｜[^\n]+\n\n)/,
+    `$1今日合格候选不足 100 条，按实际收录 5 条，未凑数。\n\n`,
+  );
+  const routed = validateFixture(fixture, openingShortage);
+  assert.deepEqual(routed.errors, [], routed.errors.join('\n'));
+
+  const inlineShortage = fixture.report.replace(
+    /；候选不足 100 条[^。]*。/,
+    '；今日合格候选只有 5 条，已全部收录，不凑数。',
+  );
+  assert.deepEqual(validateFixture(fixture, inlineShortage).errors, []);
+});
+
+test('漏洞：缺字段、非法枚举、缺 CVE、编号与数量错误、编造空 raw 都会报错', () => {
+  const fixture = smallFixture();
+
+  const noFix = fixture.report.replace('- 修复：升级到 2.0 版本，或关闭公开接口作为临时缓解。\n', '');
+  expectError(fixture, noFix, /缺少固定字段标签/);
+
+  const badSeverity = fixture.report.replace('- 严重度：高', '- 严重度：紧急');
+  expectError(fixture, badSeverity, /“严重度”取值非法/);
+
+  const badExploit = fixture.report.replace('- 在野利用：是', '- 在野利用：疑似');
+  expectError(fixture, badExploit, /“在野利用”取值非法/);
+
+  const noCve = fixture.report.replace('V1. [CVE-2026-1000 测试产品第 1 个远程代码执行漏洞]', 'V1. [测试产品第 1 个远程代码执行漏洞]');
+  expectError(fixture, noCve, /标题中缺少 raw 漏洞编号/);
+
+  const badNumber = fixture.report.replace('\nV2. [', '\nV1. [');
+  expectError(fixture, badNumber, /漏洞情报编号必须从 V1 开始连续递增/);
+
+  const dropped = fixture.report.replace(/\n\nV3\. [\s\S]*?(?=\n\n> 数据说明：)/, '');
+  expectError(fixture, dropped, /漏洞情报条目数必须精确等于 vulns\.meta\.targetN=3 条，当前实际为 2 条/);
+
+  const wrongTarget = smallFixture();
+  wrongTarget.vulns.meta.targetN = 2;
+  expectError(wrongTarget, wrongTarget.report, /漏洞情报条目数必须精确等于 vulns\.meta\.targetN=2 条，当前实际为 3 条/);
+
+  const empty = buildScenario({ targetN: 3, frontierCount: 2, paperCount: 1, githubCount: 1, vulnCount: 0 });
+  const fabricated = empty.report.replace(
+    '没有合格且未读的漏洞候选。',
+    'V1. [CVE-2026-9999 测试产品漏洞](https://advisories.example.com/GHSA-2026-9999)\n- 是什么：攻击者可以触发远程代码执行，影响服务进程。\n- 影响谁：使用默认配置的部署环境。\n- 严重度：高\n- 在野利用：是\n- 修复：升级到 2.0 版本。',
+  );
+  expectError(empty, fabricated, /raw\.vulns 为空，不得编造漏洞条目/);
+});
+
+test('兼容：BOM 与 CRLF 换行不影响解析', () => {
+  const fixture = smallFixture();
+  const windowsReport = `\uFEFF${fixture.report.replace(/\n/g, '\r\n')}`;
+  const result = validateFixture(fixture, windowsReport);
+  assert.deepEqual(result.errors, [], result.errors.join('\n'));
+  assert.equal(result.stats.mainEntries, 5);
+});
+
+function setupTempRepo(fixture) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-news-validate-'));
+  fs.mkdirSync(path.join(dir, 'raw', DATE), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'raw', DATE, 'raw.json'), JSON.stringify(fixture.raw, null, 2));
+  fs.writeFileSync(path.join(dir, 'raw', DATE, 'vulns.json'), JSON.stringify(fixture.vulns, null, 2));
+  fs.copyFileSync(path.join(REPO_ROOT, 'scripts', 'validate.mjs'), path.join(dir, 'scripts', 'validate.mjs'));
+  const reportRel = path.join('reports', DATE.slice(0, 7), `${DATE.replaceAll('-', '_')}.md`);
+  fs.mkdirSync(path.dirname(path.join(dir, reportRel)), { recursive: true });
+  fs.writeFileSync(path.join(dir, reportRel), fixture.report);
+  return { dir, reportRel };
+}
+
+function runCli(dir, args = [], envOverrides = {}) {
+  const env = { ...process.env, REPORT_DATE: DATE };
+  delete env.REPORT_FILE;
+  Object.assign(env, envOverrides);
+  return spawnSync(process.execPath, [path.join(dir, 'scripts', 'validate.mjs'), ...args], {
+    cwd: dir,
+    env,
+    encoding: 'utf8',
+  });
+}
+
+test('CLI：默认读取 reports/YYYY-MM/YYYY_MM_DD.md，缺失时报错退出', () => {
+  const fixture = smallFixture();
+  const { dir, reportRel } = setupTempRepo(fixture);
+  try {
+    const ok = runCli(dir);
+    assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
+    assert.match(ok.stdout, /reports\/2026-12\/2026_12_30\.md/);
+    assert.match(ok.stdout, /校验通过/);
+
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-news-validate-empty-'));
+    try {
+      fs.mkdirSync(path.join(emptyDir, 'scripts'));
+      fs.copyFileSync(path.join(REPO_ROOT, 'scripts', 'validate.mjs'), path.join(emptyDir, 'scripts', 'validate.mjs'));
+      const missing = runCli(emptyDir);
+      assert.equal(missing.status, 1);
+      assert.match(missing.stderr, /找不到报告文件/);
+      assert.equal(fs.existsSync(path.join(emptyDir, reportRel)), false);
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI：第一个参数覆盖报告路径（相对仓库根），且优先于 REPORT_FILE', () => {
+  const fixture = smallFixture();
+  const { dir, reportRel } = setupTempRepo(fixture);
+  try {
+    fs.writeFileSync(path.join(dir, 'override.md'), fixture.report);
+    fs.writeFileSync(path.join(dir, 'bad.md'), '# AI 每日简报｜2026-12-30\n\n坏文件\n');
+    fs.writeFileSync(path.join(dir, reportRel), '# 坏掉的默认报告\n');
+
+    const byArg = runCli(dir, ['override.md']);
+    assert.equal(byArg.status, 0, `${byArg.stdout}\n${byArg.stderr}`);
+    assert.match(byArg.stdout, /override\.md/);
+    assert.match(byArg.stdout, /校验通过/);
+
+    const precedence = runCli(dir, ['override.md'], { REPORT_FILE: 'bad.md' });
+    assert.equal(precedence.status, 0, `${precedence.stdout}\n${precedence.stderr}`);
+    assert.match(precedence.stdout, /override\.md/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI：REPORT_FILE 环境变量可覆盖默认路径', () => {
+  const fixture = smallFixture();
+  const { dir, reportRel } = setupTempRepo(fixture);
+  try {
+    fs.writeFileSync(path.join(dir, 'env-report.md'), fixture.report);
+    fs.writeFileSync(path.join(dir, reportRel), '# 坏掉的默认报告\n');
+    const result = runCli(dir, [], { REPORT_FILE: 'env-report.md' });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /env-report\.md/);
+    assert.match(result.stdout, /校验通过/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SKILL 契约：新路径、min(20,P)、G 动态、无旧模板与字数框', () => {
+  const skillPath = path.join(REPO_ROOT, '.dsh', 'skills', 'ai-news-daily', 'SKILL.md');
+  const skill = fs.readFileSync(skillPath, 'utf8');
+  assert.ok(skill.split(/\r?\n/).length <= 180, 'SKILL.md 应不超过 180 行');
+  assert.match(skill, /reports\/YYYY-MM\/YYYY_MM_DD\.md/);
+  assert.match(skill, /min\(20,\s*P\)/);
+  assert.match(skill, /GitHub 当日 AI 项目 Top \$?\{?G\}?/);
+  assert.match(skill, /## 漏洞情报/);
+  assert.match(skill, /参考资料/);
+  assert.doesNotMatch(skill, /今日速览|重点深读|AI 前沿动态/);
+  assert.doesNotMatch(skill, /REQUIRED_H2|90\s*[–-]?\s*120\s*字|2\s*[–-]\s*5\s*句/);
 });

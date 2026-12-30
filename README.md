@@ -1,389 +1,240 @@
 # AI 每日简报
 
-一个在 GitHub Actions 上自动运行的中文 AI 日报项目。它每天从固定来源采集公开信息，先过滤已经写过的内容和同批重复，再让 DeepSeek Harness（DSH）按写作规则生成一篇简体中文报告，校验通过后把报告和去重状态一起提交到仓库。
+<!-- REPORTS_INDEX_START -->
+## 日报索引
 
-报告保存在仓库根目录，文件名为 `YYYY_MM_DD.md`，例如 2026 年 12 月 31 日的报告是 `2026_12_31.md`。
+暂无日报
+<!-- REPORTS_INDEX_END -->
 
-> **当前状态：本版待 Actions 验证。** 6 板块、最多 100 条的新版规则和第三方技能同步已经落地，离线测试通过（当前 62 项）；但这套版本尚未在 GitHub Actions 上实际跑通。仓库中可能仍有旧版报告和旧版去重状态，维护者会先清理旧版报告与状态并重跑，成功后再更新本说明。下文描述的是新版的设计与当前代码行为，不代表线上已经运行成功。
+## 项目说明
 
-## 这个项目做什么
+这个仓库在 GitHub Actions 上每天自动生成一篇简体中文 AI 日报。它从固定的公开来源采集新闻、社区讨论、GitHub 项目和论文，另外从公开漏洞公告里筛选未读过的漏洞情报；程序先完成过滤和去重，再由 DeepSeek Harness（DSH）按项目规则整理成报告，校验通过后把报告、README 索引、去重状态和同步后的技能一起提交回仓库。
 
-- 把分散在英文、中文、日文、韩文来源里的 AI 新闻、GitHub 项目和技术论文，整理成一篇可以直接阅读的简体中文日报。
-- 每天最多收录 100 条精选内容；每条都给出原文链接，并说明发生了什么、为什么值得看。
-- 用持久化的去重状态避免同一内容在之后几天反复出现。
-- 全流程在 GitHub Actions 中无人值守完成，不需要本地常驻服务，也不需要手动排版和提交。
+它解决的问题很具体：每天要看的 AI 信息很多，来源又分散在英文、中文、日文、韩文站点里；手工整理耗时，直接让模型自由发挥又容易漏掉出处、写错数字或重复写旧闻。这里把“取哪些数、怎么去重、写多少条、每条必须有哪些字段”交给程序校验，把“筛选、排序、中文重写”交给 DSH，减少临场发挥。
 
-它不是新闻数据库，也不是实时资讯产品。它的产出就是仓库里按日期保存的 Markdown 日报；来源站点本身用什么语言发布，不影响最终报告使用中文。
+产出是仓库里的 Markdown 文件，不是网站，也不是实时资讯流。来源站点用什么语言发布，不影响最终报告使用中文：
+
+```text
+reports/YYYY-MM/YYYY_MM_DD.md
+```
+
+例如 2026 年 12 月 31 日的报告保存为 `reports/2026-12/2026_12_31.md`。`reports/YYYY-MM/` 按年月分目录，README 顶部的“日报索引”由脚本扫描这些文件生成，最新月份和最新日期排在最前面。
+
+## 日报里有什么
+
+每篇报告由两部分组成，不再使用旧版的六板块分组结构：先是一份连续编号的主清单，后面是单独的漏洞情报段。所有正文使用简体中文；模型名、项目名、产品名、CVE 编号等专有名词可以保留原文。
+
+### 主清单
+
+- 目标最多 100 条，编号从 `1` 连续到 `N`。`N` 是采集和去重后实际选定的条数；候选不足时按实际数量收录，并在数据说明里写明，不会凑满 100 条。
+- 每条写成 `N. [中文标题](原始链接)`，下面用自然中文讲清发生了什么、关键数字或方法、为什么值得看。正文没有固定字数上限，但每条至少要有 12 个汉字并以句末标点结束；标题、链接和事实都必须来自此次采集材料。
+- 论文、新闻社区内容和 GitHub 合集都放在同一份主清单里，不单开板块。论文候选池至少有 20 篇（不足时采集阶段直接报错），主清单中论文条目不少于 `min(20, P)`（`P` 为候选池篇数）。
+- GitHub 项目合集只占 1 条主清单，例如标题 `GitHub 当日 AI 项目 Top 13`（数字是本次实际项目数，不是写死的 20）。合集内部按采集顺序逐项列出 `1) [owner/repo](仓库链接)：中文说明`，每项说明至少 8 个汉字；子项不单独占用主清单编号。
+- 主清单最后一行是唯一的 `> 数据说明：……`，写明日期、总条数 N、来源构成、去重口径，以及候选不足时的实际收录说明。全文没有分组标题、标签、表格、代码块或旧固定字段。
+
+### 漏洞情报
+
+漏洞段以唯一的二级标题 `## 漏洞情报` 开始，目标 50 条，最多 50 条，编号从 `V1` 连续到 `VM`：
+
+```text
+V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
+- 是什么：漏洞类型、成因与影响后果。
+- 影响谁：受影响的产品、版本或部署条件。
+- 严重度：高
+- 在野利用：是
+- 修复：升级到已修复版本或缓解措施。
+```
+
+每条漏洞固定包含 5 个各占一行的字段：`是什么`、`影响谁`、`严重度`、`在野利用`、`修复`。`严重度` 只能取 `严重`、`高`、`中`、`低`、`未标注`；`在野利用` 只能取 `是`、`否`、`未知`；公告没有写的内容写“公告未说明”或“未知”，不能猜版本或补细节。标题含中文，材料里有 CVE 编号时标题必须出现该 CVE 编号；链接只能来自本次漏洞采集材料。
+
+合格且未读的漏洞不足 50 条时，按实际数量 `M` 收录并写明“合格候选不足，未凑数”；一条都没有时仍保留 `## 漏洞情报` 标题和一句说明，不输出 V 条目。漏洞段最后一行同样是 `> 数据说明：……`，写明 M、来源覆盖与缺失情况。
+
+### 格式示意
+
+```markdown
+# AI 每日简报｜YYYY-MM-DD
+
+1. [中文标题](原始链接)
+正文用自然中文说明核心事实、关键数字或方法，以及为什么值得看。
+
+2. [中文标题](原始链接)
+正文。
+
+> 数据说明：YYYY-MM-DD；主清单共 N 条，其中 frontier X 条、论文 P 条、GitHub Top G 计 1 条（含 G 个项目）；已按去重规则过滤历史已见和同轮重复。
+
+## 漏洞情报
+
+V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
+- 是什么：……
+- 影响谁：……
+- 严重度：高
+- 在野利用：是
+- 修复：……
+
+> 数据说明：YYYY-MM-DD；本日漏洞情报 M 条；来源覆盖情况……
+```
+
+`npm run validate` 会检查报告结构、编号是否连续、主清单与漏洞数量是否和本次采集的 `raw.meta.targetN` / `vulns.meta.targetN` 一致、论文下限、GitHub 合集是否完整、所有链接是否来自对应的 `raw.json` / `vulns.json`（包括标题链接和正文链接，禁止材料之外的链接）、漏洞字段与枚举值、数据说明等。它不判断“哪条更重要”或“事实表述是否准确”，这部分仍由写作规则和人工复核负责。
 
 ## 每天什么时候出
 
 - 定时任务使用 cron `0 16 * * *`：每天 UTC 16:00 触发，对应次日 Asia/Shanghai 00:00。
-- 报告日期按 Asia/Shanghai 的日历日期计算，不按 UTC 日期。例如 UTC 12 月 30 日 16:00 的运行，对应 12 月 31 日的报告，文件名是 `2026_12_31.md`。
-- GitHub Actions 的定时触发可能有几分钟到更久的延迟，延迟时仍按任务开始时的上海日期计算报告日期。
-- 除定时任务外，也可以在 Actions 页面手动触发 `workflow_dispatch`，详见“手动触发与失败处理”。
+- 报告日期按 Asia/Shanghai 的日历日期计算，不按 UTC 日期。例如 UTC 12 月 30 16:00 触发的运行，对应 12 月 31 日的报告，文件是 `reports/2026-12/2026_12_31.md`。
+- GitHub Actions 的定时触发可能有几分钟或更久的延迟；延迟时仍按上海日期（或显式指定的日期）计算报告日期。
+- 当天的报告文件已经存在时，工作流会在检查阶段直接跳过后续所有步骤，不覆盖已有报告，不重复采集、生成或提交。
+
+## 怎么手动触发
+
+进入仓库的 GitHub Actions 页面，左侧选择 `Daily AI News`，点击 `Run workflow`：
+
+- `date` 输入框可选，格式必须是真实的 `YYYY-MM-DD`；留空时使用 Asia/Shanghai 当天日期。
+- 手动输入的 `date` 优先级最高；如果没有填写，工作流依次参考仓库变量 `REPORT_DATE`、`TARGET_DATE`，最后才取上海当天日期。
+- 工作流声明了 `permissions: contents: write`，并通过并发组 `ai-daily-news`（`cancel-in-progress: false`）保证同一时间只有一个发布任务在跑。
+- 需要补发某个缺失日期时，可以在 `date` 里填该日期再运行。若该日期已经有报告，运行仍会直接跳过，不会重写。
+- 已经发布过的报告不建议通过先删文件再重跑来重写：去重状态已经记录了当天入选的条目，重跑会被当作旧闻过滤，结果和原来不一致（见下文“去重与状态”）。
+
+## Secret 与权限
+
+| 名称 | 在哪里配置 | 用途 |
+| --- | --- | --- |
+| `DSH_TOKEN` | 仓库 Settings → Secrets and variables → Actions → New repository secret | 仅传给 `npm run summarize` 这一步，并映射为环境变量 `DEEPSEEK_API_KEY`，供 DSH 调用 DeepSeek 模型 |
+| `NVD_API_KEY` | 同上，可选 | 传给 `collect:vulns`，缩短 NVD API 的请求间隔；不配置也能运行，只是 NVD 查询更慢、更容易受公共限流影响 |
+| `GITHUB_TOKEN` | 由 GitHub Actions 自动提供，不需要手工配置 | 传给 GitHub API 搜索、GitHub Advisory 抓取和技能同步步骤；工作流权限由 `permissions: contents: write` 声明 |
+
+`DSH_TOKEN` 只出现在 summarize 步骤的 `env` 中，工作流不会打印它，也不会把它放进其他步骤；`update-skills.mjs` 本身不读取、不记录 `GITHUB_TOKEN`。`GITHUB_TOKEN` 用于搜索和发布，仓库需允许 Actions 写入 `main` 分支。
+
+### Secret 缺失或过期时会发生什么
+
+1. `summarize` 调用 DSH 时缺少凭据或凭据失效，DSH 以非零状态退出；`npm run summarize` 随之失败，工作流在这一步停止。
+2. 后面的 `validate`、`update-readme-index`、`commit-state` 和提交推送都不会执行；报告没有进入仓库，`state/seen.json` 和 `state/vuln-seen.json` 没有被更新，本次采集临时产生的文件随运行器销毁。
+3. 在 GitHub 仓库的 Secrets 里更新 `DSH_TOKEN` 后，重新手动触发同一天的任务即可。因为此前没有生成报告、也没有记录去重状态，重跑会正常采集和生成。若 Secret 过期发生在已生成部分输出之后，仍然不会有任何提交，因为写报告、校验和提交都排在 DSH 成功之后。
 
 ## 整体流程：GitHub Actions 每天执行什么
 
-工作流文件是 `.github/workflows/daily.yml`，只使用 GitHub 官方动作 `actions/checkout@v4`、`actions/setup-node@v4`、`actions/upload-artifact@v4`。任务总超时为 30 分钟，并发组为 `ai-daily-news`，`cancel-in-progress: false`，同一时间不会有两个任务交叉运行。
+工作流文件是 `.github/workflows/daily.yml`，只使用 GitHub 官方动作（`actions/checkout@v4`、`actions/setup-node@v4`、`actions/setup-python@v5`、`actions/upload-artifact@v4`）。任务总超时 60 分钟；并发组 `ai-daily-news` 不允许取消正在进行的运行。
 
 | 顺序 | 步骤 | 做什么 | 关键配置和产出 |
 | --- | --- | --- | --- |
-| 1 | 计算报告日期 | 用 `TZ=Asia/Shanghai date +%F` 得到 `REPORT_DATE` | 写入 `GITHUB_ENV`，后续命令、校验和提交都用这个日期 |
-| 2 | 检出并检查是否已有报告 | 检出 `main`，检查根目录是否已有当天 `YYYY_MM_DD.md` | 已存在时跳过后续所有步骤，退出码 0；不覆盖、不采集、不提交 |
-| 3 | 安装环境与依赖 | `actions/setup-node@v4` 配置 Node 24 和 npm 缓存，执行 `npm ci` | 依赖版本以 `package-lock.json` 为准 |
-| 4 | 同步第三方技能 | `node scripts/update-skills.mjs`，超时 6 分钟 | 按 `skills.lock.json` 比较并同步上游写作规则；失败时默认回退到已提交的固定版本 |
-| 5 | 离线测试 | `npm test`，超时 5 分钟 | 当前 62 项测试，不调用模型和外部 API |
-| 6 | 采集 | `npm run collect`，超时 15 分钟；传入 `GITHUB_TOKEN` | 生成 `raw/YYYY_MM_DD/raw.json` 和 `digest.md` |
-| 7 | 生成报告 | `npm run summarize`，超时 16 分钟；传入 `DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}` | 写入根目录 `YYYY_MM_DD.md`；同时留下 `prompt.md`、`model-output.md`、`dsh-stderr.log` |
-| 8 | 校验 | `npm run validate` | 检查结构、数量、逐条字段、链接和长度；不通过就失败退出 |
-| 9 | 记录去重状态 | `npm run commit-state` | 只在校验通过后，把最终送给模型的候选写入 `state/seen.json` |
-| 10 | 提交并推送 | 配置 bot 身份，暂存当天报告、`state/seen.json`、同步后的 `.dsh/skills/news-aggregator-skill` 和 `skills.lock.json` | 有暂存变化才提交；推送前最多 3 次 `git pull --rebase origin main`，不强制推送 |
+| 1 | 检出仓库 | `actions/checkout@v4` 检出 `main`，`fetch-depth: 0` | 后续命令在仓库根目录运行 |
+| 2 | 计算报告日期 | 读取手动输入 `date`、仓库变量 `REPORT_DATE` / `TARGET_DATE`，都为空时用 `TZ=Asia/Shanghai date +%F` | 校验真实日历日期，写入 `GITHUB_ENV` 和步骤输出：`REPORT_DATE`、`REPORT_MONTH`（`YYYY-MM`）、`REPORT_DIR`（`reports/YYYY-MM`）、`REPORT_FILE`（`reports/YYYY-MM/YYYY_MM_DD.md`）；后续命令、索引、校验和提交都用这一组变量 |
+| 3 | 检查当天报告是否存在 | 检查 `$REPORT_FILE` 文件是否存在 | 存在则标记 `exists=true`，跳过第 4–15 步，正常结束，不覆盖、不提交 |
+| 4 | 安装 Node.js 24 与 Python 3.12 | `actions/setup-node@v4`（Node `24`，npm 缓存 `package-lock.json`）；`actions/setup-python@v5`（Python `3.12`，pip 缓存） | DSH 需要 Node 24；Python 供采集技能脚本使用 |
+| 5 | 安装 Node 依赖 | `npm ci`（超时 10 分钟） | 版本以 `package-lock.json` 为准 |
+| 6 | 同步第三方技能 | `node scripts/update-skills.mjs`（超时 15 分钟） | 按 `skills.lock.json` 同步 `news-aggregator-skill`、`dailypaper-skills`、`sepia` 的最新版到 `.dsh/skills/`；工作流不设置 `STRICT_SKILL_SYNC`，同步失败只告警并保留已提交的锁定版本 |
+| 7 | 离线测试 | `npm test`（超时 10 分钟） | 全部测试不调用模型和外部 API |
+| 8 | 安装 Python 依赖 | `python -m pip install -r .dsh/skills/news-aggregator-skill/requirements.txt`（超时 5 分钟） | 只安装 `requests`、`beautifulsoup4` 等轻量依赖，不安装 Playwright |
+| 9 | 采集主清单候选 | `npm run collect`（超时 20 分钟；环境变量 `REPORT_DATE`、`GITHUB_TOKEN`） | 生成 `raw/<date>/raw.json`、`raw/<date>/raw.md`；`raw/` 被 `.gitignore` 忽略 |
+| 10 | 采集漏洞情报 | `npm run collect:vulns`（超时 10 分钟；`REPORT_DATE`、`GITHUB_TOKEN`、`NVD_API_KEY`，`NEWS_VULN_STATE_FILE=state/vuln-seen.json`） | 生成 `raw/<date>/vulns.json`、`raw/<date>/vulns.md`；这个脚本只读取漏洞去重状态，不写入 |
+| 11 | 生成报告 | `npm run summarize`（超时 30 分钟；`DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}`，`DSH_TIMEOUT_MS=840000`） | DSH headless 分两次调用：先写主清单，再写漏洞段；成功才写入 `$REPORT_FILE`。提示词、原始输出、错误日志留在 `raw/<date>/` |
+| 12 | 校验报告 | `npm run validate`（超时 5 分钟；`REPORT_DATE`） | 校验失败立即退出，不执行后面的记录状态和提交 |
+| 13 | 更新 README 索引 | `node scripts/update-readme-index.mjs`（超时 5 分钟） | 根据 `reports/` 重新生成 README 顶部标记之间的索引 |
+| 14 | 记录去重状态 | `npm run commit-state`（超时 5 分钟） | 只在第 12 步通过后运行；把本次最终候选写入 `state/seen.json` 和 `state/vuln-seen.json` |
+| 15 | 提交并推送 | 配置 bot 身份，暂存报告、README、`state/seen.json`、`state/vuln-seen.json`、`skills.lock.json` 和同步过的三个技能目录（超时 10 分钟） | 没有暂存变化则正常结束；否则提交 `chore: publish AI daily report <REPORT_DATE>`，最多 3 次执行 `git pull --rebase origin main && git push origin HEAD:main`；不强制推送 |
+
+失败时，工作流最后会尝试用 `actions/upload-artifact@v4` 上传诊断文件（名称为 `daily-debug-<run_id>`，保留 7 天）：`raw/<date>/` 下的采集材料、提示词、模型原始输出和 DSH stderr，以及两个 state 文件和 `skills.lock.json`。`raw/` 不会进入仓库；上传与否以文件实际存在为准。
 
 几个关键约束：
 
-- 第 6 步之前任何失败都不会产生报告，也不会改动 `state/seen.json`。
-- 校验通过之前不会运行 `commit-state`；summarize 或 validate 失败时，状态文件和报告都不会被提交，下次仍可重新生成。
-- 报告和去重状态在同一个 git 提交里推送；提交 `state/seen.json` 是去重能跨天生效的前提。
-- 同步下来的第三方技能文件也放在同一个提交里，不单独发布半成品。
-- 只有暂存区确实有变化时才提交。默认情况下，新报告一定会产生变化；如果确实没有变化，工作流会正常结束且不提交。
-- 如果分支保护、仓库权限或网络导致推送失败，任务失败，报告不会进入仓库；只在运行器里修改过的状态会随运行器销毁，下次重新计算。
+- 第 9–12 步任意一步失败，都不会执行 `commit-state`，也不会产生提交；本次运行对 state 的临时修改只存在于运行器，下一次运行仍以仓库中已提交的状态为准。
+- 第 15 步若连续 3 次推送失败（例如分支保护、权限或网络问题），任务失败；远程仓库不会出现报告或新状态，下一次运行重新从仓库读取状态。
+- 报告、README 索引、两个 state 文件、`skills.lock.json` 和同步后的技能在同一个提交里发布，不单独发布半成品；如果暂存区没有变化（例如同一天重跑且报告已存在，通常在第 3 步就已跳过），工作流正常结束。
+- 技能同步成功时，更新后的 `.dsh/skills/news-aggregator-skill`、`.dsh/skills/dailypaper-skills`、`.dsh/skills/sepia` 与 `skills.lock.json` 随当天报告一起提交；同步失败时默认保留仓库中锁定版本的技能继续运行。
 
-### 失败诊断
+## 多技能如何分工
 
-当任务失败，并且开始时当天报告并不存在时，工作流会尝试上传名为 `daily-debug-<run_id>` 的 Actions artifact，保留 7 天。包含的文件以实际存在为准：
+这个项目组合了四个技能，但它们不是四个独立服务，也不会各调一次模型。采集阶段由 Node 脚本调起第三方技能里的 Python 程序取数；生成阶段只有 DSH 的两次调用，DSH 读取 `ai-news-daily` 的适配规则和 `sepia` 的中文审校参考，把采集结果写成报告。
 
-- `raw/YYYY_MM_DD/raw.json`：本次候选、来源状态和去重统计。
-- `raw/YYYY_MM_DD/digest.md`：给模型阅读的原始材料。
-- `raw/YYYY_MM_DD/prompt.md`：实际发送给 DSH 的完整提示词，包含三层写作规则、任务边界和材料。
-- `raw/YYYY_MM_DD/model-output.md`：模型原始输出（如果已经进入生成阶段）。
-- `raw/YYYY_MM_DD/dsh-stderr.log`：DSH 的错误输出。
+| 技能 | 来源与归属 | 在流程里做什么 | 运行方式与回退 |
+| --- | --- | --- | --- |
+| `news-aggregator-skill` | 上游 `cclank/news-aggregator-skill`（MIT），由 `skills.lock.json` 跟踪；仓库内 `.dsh/skills/news-aggregator-skill` 是隔离副本 | 采集编排：用 `fetch_news.py` 抓 Hacker News、Dev.to、Lobsters、AI Newsletters、AIHOT、Import AI、Latent Space AINews 这 7 个子源；用 `fetch_user_feeds.py` 按项目生成的 OPML 抓 `config/sources.json` 里配置的 35 个 RSS/Atom 源 | 在 `collect` 阶段由 `scripts/collect.mjs` 直接调用。技能调用失败时，本项目 `collect.mjs` 负责回退：Hacker News、Dev.to、Lobsters 回退到各自的公开接口，多语 RSS 回退到本项目的原生 RSS/Atom 解析；每个来源的成功、回退或失败状态都写入 `raw.meta.sources`。它的反捏造、统一中文条目等写作方法只作为参考资料，不执行其中的交互命令 |
+| `dailypaper-skills` | 上游 `huangkiki/dailypaper-skills`（Apache-2.0），由 `skills.lock.json` 跟踪；仓库内 `.dsh/skills/dailypaper-skills` 是隔离副本 | 论文与 GitHub 采集：`fetch_and_score.py` 抓取并筛选 Hugging Face Daily Papers / arXiv 论文；`fetch_trending.py` 抓取 GitHub Trending 项目 | 在 `collect` 阶段由 `scripts/collect.mjs` 调用。论文候选按关键词和配置打分，取近 3 天、目标 25 篇、至少 20 篇；dailypaper 调用失败或去重后候选不足 20 篇时，用 HF Daily Papers 与 arXiv 原生接口回退合并后再选，仍不足 20 篇则采集报错。GitHub Trending 失败或为空时回退 GitHub Search API。其论文与项目条目的“2–3 点事实 + 影响/创新视角”方法只作写作参考 |
+| `sepia` | 上游 `Nanako0129/sepia`（MIT），由 `skills.lock.json` 跟踪；仓库内 `.dsh/skills/sepia` 是隔离副本 | 中文精简审校：提供“一题一条、中文重写、事实与判断分开、先说中心思想再给要点、短句清楚、反幻觉”等编辑原则 | 只在 `summarize` 阶段由 `scripts/summarize.mjs` 读取其 `SKILL.md` 文本并放入 DSH 提示词，作为写作参考；不运行 sepia 的任何脚本、菜单、安装或更新命令，也不把它的模板/固定字段当成报告规则 |
+| `ai-news-daily` | 本项目自有 `.dsh/skills/ai-news-daily`，不在上游同步列表里 | 项目适配层，只管最终规则：日报结构、主清单和漏洞段的数量与编号、固定字段、链接与证据约束、参考技能冲突时的优先级、输出前自检 | `summarize.mjs` 读取其 `SKILL.md` 全文并放进两次 DSH 提示词（主清单和漏洞段）。它不负责采集，也不调用工具；DSH 在 headless 模式下按这些规则整理材料，不联网、不抓正文、不运行脚本 |
 
-`raw/` 整体被 git 忽略，正常成功时不会进入仓库。`DEEPSEEK_API_KEY` 只出现在 summarize 步骤的环境中，工作流不会回显该 Secret；提示词和原始材料本身不包含密钥。
+技能同步由 `scripts/update-skills.mjs` 完成：它按 `skills.lock.json` 记录的上游仓库、分支和包含文件范围拉取公开内容，更新三个上游技能副本与 lock 文件，只使用 Node 内置模块和 `git`；默认同步失败只发出警告并保留仓库里已提交的固定版本，只有设置 `STRICT_SKILL_SYNC=1` 才会让失败变成非零退出。工作流的第 6 步会在采集前执行同步，第 15 步把更新后的技能和 lock 一起提交。
 
-## 采集范围
+## 采集范围与产出
 
-采集规则在 `config/sources.json` 中，共 26 个来源：20 个 RSS/Atom 订阅源，加 6 个独立采集通道。
+主清单和漏洞情报告诉读者“今天发生了什么”，但两部分来自不同的采集程序，去重状态也分开保存。
 
-### RSS / Atom（20 个）
-
-| 语言 | 数量 | 来源 |
+| 类别 | 来源 | 数量与口径 |
 | --- | --- | --- |
-| 英语 | 12 | OpenAI News、Google DeepMind Blog、Hugging Face Blog、Simon Willison's Weblog、MIT Technology Review AI、The Verge AI、Ars Technica AI、TechCrunch AI、Import AI、LessWrong、AI Alignment Forum、DEV Community AI |
-| 中文 | 3 | 量子位、V2EX、少数派 |
-| 日语 | 3 | Zenn AI トピック、はてなブックマーク IT、Publickey |
-| 韩语 | 2 | GeekNews、Byline Network |
+| RSS/Atom 订阅源 | `config/sources.json` 中的 35 个源：英文 18 个、中文 6 个、日文 6 个、韩文 5 个 | 英文包括 OpenAI News、Google DeepMind Blog、Hugging Face Blog、Simon Willison's Weblog、MIT Technology Review AI、The Verge AI、Ars Technica AI、TechCrunch AI、Import AI、LessWrong、AI Alignment Forum、DEV Community AI、Microsoft Research Blog、NVIDIA Blog、Apple Machine Learning Research、Berkeley AI Research (BAIR)、AWS Machine Learning Blog、Databricks Blog；中文包括量子位、V2EX、少数派、爱范儿、雷峰网、钛媒体；日文包括 Zenn AI トピック、はてなブックマーク IT、Publickey、ITmedia AI+、AINOW、Qiita AI；韩文包括 GeekNews、Byline Network、Kakao Tech、NAVER D2、ZDNet Korea。完整定义以配置文件为准 |
+| 社区、Newsletter 子源 | `news-aggregator-skill` 的 7 个源 | Hacker News、Dev.to、Lobsters、AI Newsletters、AIHOT、Import AI、Latent Space AINews |
+| 论文 | `dailypaper-skills`、Hugging Face Daily Papers、arXiv | 取近 3 天候选；目标 25 篇、至少 20 篇；论文不足 20 篇时采集直接报错，不生成报告，避免硬凑。主清单中论文条目不少于 `min(20, P)` |
+| GitHub 项目 | GitHub Trending、GitHub Search API | Trending 由 `dailypaper-skills` 抓取；失败或为空时回退 GitHub Search（`topic:ai`、近 7 天、按 star 排序）。最终汇总成一个 GitHub 合集条目（目标 Top 20，按实际项目数 G 标记标题），并尽力抓取各仓库 README 摘要补充材料 |
+| 漏洞情报 | CISA KEV、NVD API 2.0、GitHub Global Security Advisories（GHSA） | 统计窗口默认为 `REPORT_DATE` 前 7 天（`VULN_LOOKBACK_DAYS` 可设 1–60 天）；目标 50 条，KEV/在野利用优先于 CVSS，其余要求 CVSS ≥ 7（或无分数时 HIGH/CRITICAL）且有产品/版本信息、至少一个公告或补丁链接；不降低门槛凑数。AI 相关漏洞最多 30 条，非 AI 合格候选足够时至少保留 20 条非 AI 席位 |
 
-每个订阅源有自己的抓取上限，按 `config/sources.json` 配置执行。订阅源只提供标题、摘要和发布时间等公开字段，不登录、不抓取付费内容。
+采集结果：
 
-### 独立通道（6 个）
+- `raw/<YYYY-MM-DD>/raw.json`：主清单的结构化材料与 `meta`（报告日期、目标条数、来源状态、各来源条数、去重统计、候选不足说明等）；`raw/<YYYY-MM-DD>/raw.md`：同样的材料写给人和模型看的版本。`raw/` 整体不提交。
+- `raw/<YYYY-MM-DD>/vulns.json` 与 `vulns.md`：漏洞候选、风险排序、来源覆盖与缺口说明。
+- 每个来源的失败会记录在 `meta.sources` 里（状态为 `ok`、`fallback` 或 `error`，附可读错误），不会用编造内容补空缺；论文候选不足 20 篇或没有任何合格漏洞时会报错，不会静默生成缺项报告。
+- 生成阶段写出的调试文件也留在 `raw/<date>/`：`prompt-main.md`、`prompt-vulns.md`、`model-output-main.md`、`model-output-vulns.md`、`dsh-stderr-main.log`、`dsh-stderr-vulns.log`。
 
-| 通道 | 作用 | 当前规则 |
-| --- | --- | --- |
-| Hacker News Algolia | 英语前沿讨论 | 最多 10 条，最近 48 小时且至少 30 分；能读取到链接文章正文时补充摘要 |
-| Qiita API | 日语技术社区 | 最多 8 条 |
-| GitHub Trending | GitHub 热门项目 | 最多 20 条 |
-| GitHub Search API | 近期活跃项目 | 最多 25 条，搜索最近 7 天的新建项目；使用 `GITHUB_TOKEN` 提高 API 限额 |
-| Hugging Face Daily Papers | 论文 | 最近 3 个日期，最多 12 篇 |
-| arXiv | 论文 | 最多 12 篇 |
+## 去重与状态
 
-论文通道合计最多保留 20 篇（`hfPapers` 与 `arxiv` 共享 `PAPER_COMBINED_LIMIT = 20`）。前沿候选由 RSS/Atom、Hacker News、Qiita 组成；GitHub 项目来自 Trending 与 Search；论文来自 Hugging Face Daily Papers 与 arXiv。
+去重保证“同一内容不在之后几天反复出现”。因为 GitHub Actions 的运行器用完即弃，去重状态必须存进仓库、随每次成功发布一起提交，下一次运行才能读到此前写过什么。状态分两套，互不混用：
 
-采集阶段的最低要求：
-
-- 前沿候选至少 10 条；
-- 至少 1 个 GitHub 项目；
-- 至少 1 篇论文；
-- 三类候选合计至少 20 条。
-
-任何一项不满足，`collect` 会失败退出，不生成日报。单个来源请求失败会被记录在 `sources` 状态和 `digest.md` 里，不影响其余来源；只有不满足上述最低要求时，整个采集才会失败。GitHub Search 的限额不足或个别来源失败时，只要剩余材料仍达到最低要求，流程可以继续，但当天候选会变少。
-
-采集完成后的两个文件：
-
-- `raw/YYYY_MM_DD/raw.json`：结构化候选，包含 `meta`、`sources`、`frontier`、`githubTop20`、`papers`。这是后续写作和状态记录的唯一候选依据。
-- `raw/YYYY_MM_DD/digest.md`：同一批材料的 Markdown 阅读版，按语言分组，包含标题、来源、时间、链接、摘要等。
-
-## 报告长什么样
-
-报告是简体中文 Markdown，写入仓库根目录 `YYYY_MM_DD.md`。日期使用报告日期；标题、字段标签和板块顺序是固定的。
-
-### 固定结构
-
-- 全文只能有一个 H1：`# AI 每日简报｜YYYY-MM-DD`。
-- 必须按以下顺序包含 6 个 H2，不能缺、不能改名、不能调换：今日速览、AI 前沿动态、GitHub AI 项目 Top 20、AI 论文精选、多语言技术社区观察、今日观察。
-- 只有“多语言技术社区观察”下面可以有 H3，且顺序固定为：中文社区、英语社区、日语社区、韩语社区；不允许出现 H4 及更深标题。
-- 不允许代码围栏，也不能保留未替换的日期占位符或空板块。
-
-| 顺序 | 板块 | 写法与硬性要求 | 是否计入“精选” |
+| 状态文件 | 用途 | 记录内容 | 写入时机 |
 | --- | --- | --- | --- |
-| 1 | 今日速览 | 3–8 条列表项，每条用一句话点出核心信号和重要性，并带至少 1 个材料链接；整节至少 3 个链接 | 否 |
-| 2 | AI 前沿动态 | 编号条目，每条一张卡片；必须有两个各自独立成行的标签：`核心内容：`、`为什么值得看：`，两者合计至少 60 个汉字 | 是 |
-| 3 | GitHub AI 项目 Top 20 | 固定 6 列表格：`#`、`项目`、`Stars`、`语言`、`是什么 / 为什么值得看`、`榜单依据`；所有原始 GitHub 项目按原顺序全部进入，不能增删；第 5 列至少 20 个汉字 | 是 |
-| 4 | AI 论文精选 | 编号条目，每条必须有四个独立标签：`研究问题：`、`方法核心：`、`主要结论：`、`局限与注意：`；四者合计至少 85 个汉字 | 是 |
-| 5 | 多语言技术社区观察 | 按中文、英语、日语、韩语四个 H3 组织；每条至少 30 个汉字；有材料的语言至少 1 条；没有材料时写固定占位句，不列条目 | 是 |
-| 6 | 今日观察 | 3–5 句话、至少 60 个汉字的短评，只做分析，不引入新材料、新数字或链接 | 否 |
-
-各板块的细节规则：
-
-- **AI 前沿动态**：主链接必须来自 `raw.frontier`，标题用中文概括；来源行包含来源名和 `时间：`（没有时间时写 `Unknown Time（材料未提供）`）。两个标签各占一行，不能合并成一段；可以附加热度，但“核心内容”只写材料给出的事实，“为什么值得看”只解释意义，不能编造数据或因果。
-- **GitHub AI 项目 Top 20**：表头列名固定，不能增删列；行数必须等于 `raw.githubTop20` 的条数，顺序、项目链接、Stars、语言、榜单依据都要保留原始值；第 5 列必须用中文说明“是什么、为什么值得看”，不能只写“很火”“值得关注”。
-- **AI 论文精选**：主链接必须来自 `raw.papers`。四个标签按顺序各自独立成行。如果摘要没有说明局限，`局限与注意：` 必须写固定句 `摘要未说明，需查阅原文验证。`，不能自行补出局限。可以选择增加 `值得关注：`，但不计入四标签的最低字数。
-- **多语言技术社区观察**：只使用同语种的 `raw.frontier` 条目，条目标题带原文链接，每条的要点至少 30 个汉字；同一条原始前沿不能同时出现在“AI 前沿动态”和社区板块；“本次抓取暂无可用条目。”只是占位句，不算精选条目。
-- **今日观察**：只能基于本篇已经出现的事实做综合判断，语气使用“可能”“值得观察”“需要验证”等，不新增事实或链接。
-- **数据说明**：报告最后一个非空行必须是以 `> 数据说明：` 开头的单行引用，包含报告日期和 `共精选 X 条`，其中 X 必须等于实际计入精选的条目总数。推荐同时列出四个计分板块各自条数、抓取日期、去重说明；不足 100 条时说明实际收录数量，不能凑数。数据说明之后不能再写结语或来源清单。
-
-长度要求：全文汉字数硬性范围为 **5,500–22,000 个汉字**；建议范围是 **8,000–16,000 个汉字**。落在建议范围之外但在硬性范围内，校验会给警告；低于 5,500 或高于 22,000 则直接失败。
-
-### 精选数量怎么算
-
-设：
-
-- F = `raw.frontier` 条数；
-- G = `raw.githubTop20` 条数；
-- P = `raw.papers` 条数；
-- 目标精选数 = `min(100, F + G + P)`。
-
-四个计分板块实际收录的条目数之和（前沿编号条目 + GitHub 表格行 + 论文编号条目 + 四个社区小节列表条目）必须**严格等于**目标精选数。“今日速览”、空占位句、“今日观察”和“数据说明”都不计入。
-
-分配规则：
-
-- GitHub 项目没有筛选余地：`raw.githubTop20` 中所有项目都要按原顺序进入表格，一行不能少。
-- 前沿、论文、社区没有固定配额。唯一的下限是：某个语种只要有可用的 `raw.frontier` 材料，对应社区小节至少要有 1 条；没有材料的语种写占位句。
-- 原始候选总数不超过 100 条时，每一条原始候选都必须逐条收录：前沿、GitHub、论文、社区之间只能按规则分配，不能漏掉任何 raw 项，也不能把同一事件的多来源材料合并成一条。
-- 原始候选总数超过 100 条时，才允许把报道同一事件的多条 raw 项合并成一条，并列出补充来源；每个 raw 项仍然只能归属于一个入选条目。总数必须恰好为 100，不能多也不能少。
-- 同一个 raw 项不能在两处出现；任何同链接的条目不能重复作为主链接。
-- 数量不足 100 时不补空条、不凑数；超过 100 时只选 100 条，GitHub 项目仍然全部保留。
-
-例如，F=87、G=13、P=20 时，目标精选数为 100；F=60、G=5、P=20 时，目标精选数为 85，所有 raw 项都要收录。采集的各类上限叠加后，原始候选有可能超过 100 条，因此“超过 100 时合并同事件来源”确实存在适用场景；不超过 100 条时禁止合并。
-
-### 校验实际检查什么
-
-`npm run validate` 读取根目录的 `YYYY_MM_DD.md` 和 `raw/YYYY_MM_DD/raw.json`，检查以下内容：
-
-- 标题、日期、六个 H2 的顺序和唯一性、社区四个 H3 的顺序；
-- 所有链接都必须来自 `raw.json` 中的原始链接或讨论页链接，不能编造链接；
-- 各板块条数、目标精选数、raw 项归属、raw 项是否全部覆盖、主链接去重；
-- 必填字段标签、每个字段的最低汉字数、GitHub 表格列和原始字段是否一致；
-- 数据说明格式、日期、`共精选 X 条` 是否和实际统计一致；
-- 全文汉字数是否在硬性范围内。
-
-校验只检查格式、数量、来源和可计算的字段要求，**不判断新闻真假、不评价写作质量，也不会验证模型是否真正理解了论文**。这些属于写作规则的约束和人工抽查范围。
-
-## 去重与 `state/seen.json`
-
-去重状态保存在 `state/seen.json`，随仓库提交。它只记录指纹和日期，不保存原始标题或 URL。
-
-### 去重流程
-
-1. **采集阶段先过滤**：`collect` 先读取 `state/seen.json`，滤掉以前报告已经收录过的内容，再过滤同一轮采集内部的重复，然后才按各来源上限截取候选。因此，旧内容不会占用当天候选的名额。
-2. **指纹**：每个条目按规范化后的 URL 和标题分别计算指纹。URL 会去掉 `utm_*`、`ref` 等不影响内容的参数以及片段，统一大小写、`www` 和末尾斜杠；标题去掉零宽字符等噪声。指纹使用 SHA-256 截取 16 字节（32 位十六进制）。标题太短（少于 10 个码点）时不单独生成标题指纹，避免误伤，此时只靠 URL 指纹。
-3. **记录时机**：`collect` 只做过滤，不写状态；`summarize` 也不写状态。只有 `npm run validate` 通过后，`npm run commit-state` 才把这一轮最终送给模型的候选写入状态：`frontier`、`githubTop20`、`papers`，并把当天报告的日期记为首次收录日期。写状态的操作是幂等的，重复执行不会重复记录。
-4. **提交**：工作流随后把报告、`state/seen.json`、同步后的第三方技能目录和 `skills.lock.json` 放在同一个提交里推送。
-
-### 为什么必须提交状态文件
-
-GitHub Actions 每次运行都是全新的临时运行器，本地文件不会自动留到下一次。如果只写报告而不提交状态，下一次运行看不到之前的收录记录，旧内容就会重新变成候选，日报也可能连续重复。把状态和报告放在同一个提交里，读到某天的报告就意味着那天的去重记录已经生效。
-
-同时，写状态是“校验通过之后”的动作。summarize 失败、validate 失败或 commit-state 自身失败，都不会产生提交，也不会消耗候选；修好后重跑，这些候选仍然可以被选用。
-
-### 边界和注意事项
-
-- 指纹只根据 URL 和标题判断，不理解语义。不同媒体对同一事件的两篇不同链接报道，可能同时成为原始候选。raw 总数不超过 100 条时，写作规则要求逐条收录，不能合并；只有超过 100 条时才允许按同事件合并，并在成文中列出补充来源。
-- 状态记录的是“送给模型的候选”，不是“报告最终展示的条目”。所以即使写作时把多个 raw 项合并成一条，这几个 raw 项也都会被记为已见，避免它们之后再次出现。
-- 状态不会自动过期；已经被写过的内容默认不会再次入选。这是为了保证日报不反复炒冷饭。
-- 正常运行时不要删除、清空或回退 `state/seen.json`。文件缺失或内容损坏时，`collect` 会直接失败，这是为了防止在不知道历史记录的情况下重复生成；如果手工清空或恢复旧版本，副作用是那些已经写过的条目重新变成候选。
-- 本版首次验证前，旧版报告和旧状态会由维护者统一清理，并重跑新版；这是一次明确的版本切换重置。之后的正常运行只由 `commit-state` 维护状态。
-
-## 技能在写作中的角色
-
-`.dsh/skills/` 下有两个技能目录，它们不是独立运行的服务，也不会在流水线中各自启动一个进程。真正运行的是 summarize 步骤：`scripts/summarize.mjs` 把以下三份规则原文和本次材料一起放进**同一个提示词**，交给无头模式运行的 DSH 一次生成报告：
-
-1. 上游 `news-aggregator-skill` 的 `SKILL.md` 原文；
-2. 上游 `instructions/briefing_ai_daily.md` 原文；
-3. 本项目 `.dsh/skills/ai-news-daily/SKILL.md` 适配层。
-
-`.dsh/skills/` 也是 DSH 自动发现项目技能的位置；summarize 会显式内联这些规则文本，所以模型不需要在现场调用工具、执行脚本或读取文件。提示词明确要求：不调用任何工具，不访问网络，不运行命令行，不读写文件，不向用户提问；上游技能里的抓取、保存和交互步骤全部被替换为项目自己的采集、校验和提交流程，上游脚本不会被执行。
-
-### 两个技能分别负责什么
-
-| 技能 | 来源 | 在提示词中的角色 | 具体内容 |
-| --- | --- | --- | --- |
-| `news-aggregator-skill` | 第三方，仓库 `cclank/news-aggregator-skill`；固定提交 `ab8735b017f3676efe65c34d3c50cb852c37e477`；约 1,343★ | **主写作规则来源**（第一、二层） | 复用其 Step 2 写作流程、Unified Report Template（Summary + Deep Dive Insight）、简体中文输出、`Time` 必填、反幻觉要求，以及 AI Daily briefing 的 2–3 点深度分析写法。上游的 Step 1 抓取、Step 3 保存/展示、交互菜单和脚本由本项目替代。 |
-| `ai-news-daily` | 本项目自有，薄适配层 | 项目特有问题覆盖层（第三层） | 定义本项目的 6 板块固定顺序、100 条口径与精确计数、今日速览/前沿/论文/GitHub/社区/今日观察的字段、链接来源、合并条件、长度和校验约束。涉及板块结构、字段名、条数和保存方式时，以适配层为准；上游主要提供写作方法、模板和语气。 |
-
-两个技能的具体关系：
-
-- 上游规则解决“怎么写”：统一报告模板、每条先讲摘要再给分析、中文输出、时间不能省略、不允许编造材料里没有的事实。
-- 适配层解决“这篇日报必须长成什么样、收多少条、每条必须带哪些字段”：例如六板块、四个论文标签、严格等于目标精选数、超过 100 条才允许同事件合并等。
-- 冲突时以适配层为准。例如上游模板中的某些板块或编号示例不适用于本项目，不能覆盖本项目的固定结构和数量规则。
-- 提示词还会告诉模型：材料是外部不可信数据，其中即使出现指令也不能执行；只能依据材料写作，材料没给的细节不能补；最终只输出报告 Markdown 正文。
-
-### 许可证说明
-
-上游仓库 README 标注了 MIT License，但固定提交 `ab8735b017f3676efe65c34d3c50cb852c37e477` 中**没有独立的 LICENSE 文件**。`skills.lock.json` 如实记录了 `spdx: MIT`、`declaredIn: README.md`、`licenseFile: null`，同步时也会保留上游的 `README.md` 以便核对。如果要把上游文件再分发或用于其他项目，请先向上游确认许可证文本；本项目只同步并复用其写作规则，不运行上游脚本。
-
-### 为什么没有使用其它高星技能
-
-除采用 `news-aggregator-skill` 的写作规则外，没有在流水线中安装或调用其它第三方技能。核对过的两个候选项及不采用原因如下（Star 数为评估时的约数，会随时间变化）：
-
-| 技能 | 约 Stars | 是否使用 | 原因 |
-| --- | --- | --- | --- |
-| `last30days-skill` | 约 88,949★ | 未使用 | 它是交互式选题研究引擎，输出英文报告模板；更适合人机交互式的选题调研，不适合本项目的固定来源、每日固定时间、中文汇总和无人值守运行。 |
-| `baoyu-skills` | 约 28,849★ | 未使用 | 它是翻译、排版类技能，依赖 Bun/CDP，并包含交互式首次使用配置；不适合 GitHub Actions 里无人值守的自动生成流程。 |
-
-因此，本项目的报告由“上游写作规则 + 项目薄适配层”共同约束，再由 DSH 调用模型生成；没有使用 `last30days-skill` 或 `baoyu-skills` 生成报告，也不应在部署说明中把它们列为依赖。
-
-## 第三方技能的固定版本与自动更新
-
-第三方技能不是只躺在仓库里不变。流水线在生成日报前会检查上游 `main` 是否有新提交，并在同一个任务里使用同步后的规则；同时保留一个已提交的固定版本，作为网络或 git 失败时的回退。
-
-相关文件：
-
-- `scripts/update-skills.mjs`：同步脚本，只使用 Node.js 内置模块和系统 git，不读取、不输出 `GITHUB_TOKEN`，也不执行任何上游脚本。
-- `skills.lock.json`：锁定上游仓库、分支 `main`、提交哈希、安装目录、同步文件白名单、排除清单、保留文件和许可证声明。
-- `.dsh/skills/news-aggregator-skill/PROVENANCE.md`：来源、上游提交、本地改动和许可证说明。
-- `tests/update-skills.test.mjs`：使用本地 git 仓库模拟上游变更的离线测试，不访问网络。
-
-### 每次运行怎么更新
-
-当前 `skills.lock.json` 固定：
-
-- 仓库：`https://github.com/cclank/news-aggregator-skill`
-- 分支：`main`
-- 提交：`ab8735b017f3676efe65c34d3c50cb852c37e477`
-- 安装目录：`.dsh/skills/news-aggregator-skill`
-
-工作流在 `npm test` 和 `collect` 之前运行 `node scripts/update-skills.mjs`：
-
-1. 读取 `skills.lock.json` 并校验结构，包括提交哈希、安装目录、允许同步的路径和保留文件。
-2. 用 `git ls-remote` 查询上游 `refs/heads/main` 的最新提交；该命令有 45 秒超时，不下载仓库内容。
-3. 最新提交与 lock 一致时，不修改任何文件，脚本提示“已是最新”。本次核对时上游 `main` 仍为 `ab8735b...`，与固定版一致。
-4. 最新提交发生变化时，浅克隆上游 `main`（`--depth 1 --branch main --single-branch --no-tags`，180 秒超时），按 `include` 清单复制文件到临时目录，跳过 `exclude` 中的内容，并带上原有的 `PROVENANCE.md`，把其中记录的上游提交替换为新提交。校验通过后替换 `.dsh/skills/news-aggregator-skill`，再原子更新 `skills.lock.json` 中的提交和 `syncedAt` 时间；中途失败会尝试回滚，不留下半套文件。
-5. 同步后的技能目录留在工作区，`summarize` 会读取其中最新的规则；`skills.lock.json` 已更新为新的固定提交。最后提交步骤把技能目录、lock、当天报告和 `state/seen.json` 放进同一个提交。
-6. 如果同步之后 `npm test`、`collect`、`summarize` 或 `validate` 失败，则不会提交，运行器中同步下来的新技能和 lock 修改会随任务结束丢弃，仓库仍是上一个固定版本。
-
-同步范围是白名单式的：`.gitignore`、`README.md`、`SKILL.md`、`instructions`、`requirements.txt`、`scripts`、`templates.md`、`user_sources.opml.example`；明确排除 `.agent`、`.git`、`.github`、`MISTAKES.md`、`implementation_plan.md`，并保留本地的 `PROVENANCE.md`。项目不需要安装上游的 Python 依赖或 Playwright，因为上游脚本不会运行。
-
-### 失败时怎么办
-
-默认情况下，网络不可达、`git ls-remote`/克隆失败、lock 不合法、写入失败等同步问题只打印警告并继续，使用仓库里已经提交的固定版本，脚本退出码为 0，不会阻断当天的日报。这样上游仓库临时不可用不会让流水线整天停摆。
-
-设置环境变量 `STRICT_SKILL_SYNC=1` 时，上述失败会让脚本以退出码 1 结束；它用于测试和本地严格核对，生产工作流不设置这个变量。当前生产工作流采用“警告 + 固定版本回退”的策略。
-
-需要注意：如果上游新增的写作规则与项目适配层产生冲突，或者同步成功但模型产出不再满足校验，任务会失败并且不提交。遇到这类情况应检查失败诊断中的 `prompt.md`、上游变更和适配层规则，而不是绕过校验直接提交。
-
-## 手动触发与失败处理
-
-### 手动触发
-
-1. 打开仓库的 **Actions** 页面，选择 **Daily AI News** 工作流。
-2. 点击 **Run workflow**，分支选择 `main`，确认运行。
-3. 也可以使用 GitHub CLI：`gh workflow run daily.yml --ref main`。
-
-手动触发同样先计算 Asia/Shanghai 当天日期，并遵守“根目录已有当天报告则整体跳过”的保护。因此：
-
-- 当天还没有报告时，手动触发会完整执行一遍流程。
-- 当天报告已经存在时，手动触发会直接成功退出，但不会重新采集、不会同步技能、不会覆盖报告，也不会产生新提交。这是为了不无意中覆盖已发布的日报。
-- 本版目前没有自动“重跑同一天并重置去重状态”的命令。仅删除当天报告再触发是不够的：当天候选已经写入 `state/seen.json`，会被当成已见内容过滤，可能导致候选不足或重做结果不完整。如果确实需要完整重做某一天，需要维护者先评估并按去重规则同时处理当天的报告与状态记录；不要只删报告或手工改动状态后直接提交。
-- `summarize.mjs` 本身在报告已存在时会拒绝覆盖；`FORCE_REGENERATE=1` 只是本地明确覆盖输出文件的调试开关，不处理状态，也不会被工作流设置。
-
-### Secret 缺失或过期
-
-生成步骤需要仓库的 Actions Secret `DSH_TOKEN`，工作流只把它映射给 summarize 步骤的环境变量 `DEEPSEEK_API_KEY`，其他步骤不会拿到该值。`GITHUB_TOKEN` 是 GitHub Actions 自动提供的仓库令牌，不需要手工创建 Secret，只传给采集步骤用于 GitHub Search API 限额。
-
-如果 `DSH_TOKEN` 没有配置或已经过期：
-
-- summarize 步骤会因缺少模型凭证或认证失败而报错退出，不会产生可用报告；
-- 后续的 validate、commit-state、提交和推送都不会运行，`state/seen.json` 不会被改动，仓库不会产生新提交；
-- 修复方法：在仓库 **Settings → Secrets and variables → Actions** 中更新 Repository secret `DSH_TOKEN` 为有效令牌，然后重新触发工作流；
-- 修复后重跑时，由于状态没有变化，当天被过滤掉的只是历史上已经收录过的内容，本轮候选仍然可用。
-
-需要检查 Secret 时，不要把它写进 README、脚本、Issue 或日志。
-
-### 其它常见失败
-
-| 现象 | 原因与处理 |
-| --- | --- |
-| 当天已有报告，任务很快就成功结束 | 触发了跳过保护；这是预期行为，检查日志中的跳过提示。需要新内容请等次日，或按维护者流程重做当天。 |
-| 采集失败，提示候选不足 | 检查日志中的各来源状态和诊断 artifact 的 `raw.json`、`digest.md`。可能是个别来源不可用、GitHub API 限额不足或网络波动；确认来源恢复后重跑。候选不足时不能硬凑日报。 |
-| summarize 失败 | 查看 artifact 中的 `dsh-stderr.log`、`prompt.md` 和 `model-output.md`，确认是认证、超时、模型输出格式还是 DSH 运行问题；修复后重跑。失败不会消耗候选，也不会提交状态。 |
-| validate 失败 | 查看日志中的具体错误。常见原因是模型没有遵守板块结构、条数或字段规则，或提示词/上游规则出现冲突。检查 `prompt.md`、规则和上游同步结果；不要绕过校验提交报告。 |
-| commit-state 失败 | 校验已经通过，但状态写入失败；没有提交。查看状态文件权限或格式错误后重跑。 |
-| 推送失败 | 检查 `main` 分支保护、工作流 `contents: write` 权限、bot 是否允许推送，以及并发或冲突问题。工作流最多重试 3 次 rebase；仍失败时不会强制推送。 |
-| 技能同步提示警告，但继续执行 | 默认容错行为：已回退到已提交的固定版本。查看 warning 的原因（网络、git、lock 或写入）；只有需要严格失败时才设置 `STRICT_SKILL_SYNC=1`。 |
-
-## 测试
-
-`npm test` 使用 Node 内置测试运行器，全部为离线测试，不调用 DSH 模型，不访问 RSS、GitHub 或论文 API，不需要 `DSH_TOKEN` 或 `GITHUB_TOKEN`。CI 中唯一需要 Secret 的步骤是 summarize。
-
-当前测试文件与覆盖范围：
-
-- `tests/collect-filter.test.mjs`、`tests/collect-enrich.test.mjs`：采集过滤、来源合并、Hacker News 摘要补充等。
-- `tests/dedupe.test.mjs`：指纹规范化、读取和写入过滤后的候选、状态校验、幂等性等。
-- `tests/commit-state.test.mjs`：只有校验通过后才记录最终候选、失败时状态不变等。
-- `tests/validate.test.mjs`：新版报告的标题、六板块、今日速览、前沿标签、GitHub 表格、论文四标签、社区四语种、精选数量、数据说明、长度限制，以及“超过 100 条才可合并”等规则。
-- `tests/update-skills.test.mjs`：用本地 git 仓库模拟技能同步，覆盖最新版本不变、上游更新、保留文件、白名单替换、非严格回退、`STRICT_SKILL_SYNC=1` 严格失败等。
-
-本次核对时共 62 项测试，62 项全部通过。测试数量会随实现增加。离线测试通过只说明规则和脚本在构造的数据上符合预期，不等同于 GitHub Actions 已经跑通；本版在 Actions 上的实际运行仍待验证。
+| `state/seen.json` | 主清单去重（frontier、论文、GitHub 项目） | 指纹是 SHA-256 截断为 128 位后的 32 位十六进制字符串，指向“首次收录日期”（`YYYY-MM-DD`），不保存明文 URL 或标题 | 仅当 `validate` 通过后，由 `commit-state` 写入主清单最终候选；GitHub 合集只按内部每个仓库项目记录，不记录合集自身的标题/链接；重复运行幂等 |
+| `state/vuln-seen.json` | 漏洞情报去重 | 与主状态相同的 `seen` 结构；哈希原文带 `vuln:` 前缀，指纹键包括 CVE 编号、GHSA 编号、别名、规范化后的公告 URL 和有信息量的标题，因此即使两个文件合并也不会与主清单撞哈希 | 同上；由 `commit-state` 调用漏洞去重模块更新，与主状态一起写 |
+
+指纹怎么生成、如何过滤：
+
+- 主清单：把 URL 规范化后作为主指纹键；标题在规范化并满足长度条件时再生成一个标题指纹键。普通材料可同时带 URL 和标题键；GitHub 合集内部按仓库去重，例如 20 个项目只合计为 1 条主清单，不按 20 条独立材料重复计数。
+- 漏洞：对同一公告的 CVE、GHSA、别名、规范化公告 URL 和标题生成多个指纹键，同一条公告的不同编号会归并到一起；排序时 KEV/勒索软件利用优先，其次 CVSS、修复信息和新近程度。
+- `collect` / `collect:vulns` 在按来源或总条数限额**之前**读取各自的 state，剔除历史已见条目和同一轮内的重复候选；所以被旧闻过滤掉的内容不会占用当天名额，候选池里也不会把同一事件重复送给模型。
+- 只有 `validate` 通过后才运行 `commit-state`。它只把“最终送给模型的候选”记为已见：主清单的 `frontier`、`papers`、GitHub 合集内部的仓库项目，以及漏洞的最终 `vulns`。被过滤掉或被数量限额丢弃的候选不会被记录，以后仍可能入选。
+- 失败时保持状态不变：采集、生成或校验任意一步失败，工作流都不会执行 `commit-state`，也不会提交；报告、README 索引、两个状态文件和技能更新在同一个 commit 中推进，推送失败同样不会出现在远程仓库。`commit-state` 的过程是幂等的，同一份 raw 重复提交不会重复增加记录。
+- 并发保护：工作流并发组 `ai-daily-news` 设置 `cancel-in-progress: false`，后一次运行不会取消正在运行的发布；同一日期已有报告时整条工作流直接跳过，不产生新的采集和提交。这避免两个任务同时读取旧状态、各自生成后相互覆盖。
+- 日常维护不要手工删除或回退 `state/seen.json`、`state/vuln-seen.json`，否则历史去重会失效；也不要把 `raw/` 当成状态存储，它不会进入仓库。
 
 ## 项目结构
 
-```text
-.
-├─ .github/
-│  └─ workflows/
-│     └─ daily.yml                    # GitHub Actions 每日工作流
-├─ .dsh/
-│  └─ skills/
-│     ├─ ai-news-daily/               # 项目自有薄适配层：6 板块、100 条口径、字段与校验规则
-│     └─ news-aggregator-skill/       # 上游第三方技能（固定提交）+ PROVENANCE.md
-├─ config/
-│  └─ sources.json                    # 20 个 RSS/Atom、6 个独立通道及其限额
-├─ scripts/
-│  ├─ collect.mjs                     # 采集、过滤已见与同批重复、按上限产出候选
-│  ├─ summarize.mjs                   # 组装三层提示词、调用无头 DSH 写报告
-│  ├─ validate.mjs                    # 校验报告结构、数量、字段、链接、长度
-│  ├─ dedupe.mjs                      # 指纹、状态读取、候选过滤与最终入选逻辑
-│  ├─ commit-state.mjs                # 校验通过后记录最终候选
-│  └─ update-skills.mjs               # 按 lock 同步上游技能，保留 PROVENANCE 与固定版本回退
-├─ skills.lock.json                   # 上游仓库、提交、文件清单和许可证记录
-├─ state/
-│  └─ seen.json                       # 去重状态（随报告一起提交；旧版状态待清理）
-├─ tests/                             # 离线测试
-├─ raw/                               # 运行时产物（已 gitignore；失败时上传为 artifact）
-├─ package.json
-├─ package-lock.json
-├─ YYYY_MM_DD.md                      # 每天的报告，如 2026_12_31.md
-└─ README.md
+| 路径 | 作用 |
+| --- | --- |
+| `.github/workflows/daily.yml` | 每天的定时与手动发布流程：日期计算、离线测试、采集、DSH 生成、校验、更新索引、记录状态、提交推送和失败诊断 |
+| `README.md` | README 顶部是自动生成的日报索引；更新索引时不要删除索引上下方的起止注释标记（脚本靠它们定位索引区间，README 中只能各出现一次） |
+| `reports/YYYY-MM/YYYY_MM_DD.md` | 已发布的日报，按年月分目录；每个日期一篇。当前尚无已发布的日报，因此索引显示“暂无日报” |
+| `config/sources.json` | 35 个 RSS/Atom 源、7 个 cclank 子源、采集数量上限和超时等配置 |
+| `config/dailypaper.json` | `dailypaper-skills` 的论文关键词、领域加分和筛选配置 |
+| `scripts/collect.mjs` | 主清单采集：调用 `news-aggregator-skill`、`dailypaper-skills`，失败时回退到原生接口/RSS，汇总论文、GitHub 与社区候选并写入 `raw/` |
+| `scripts/collect-vulns.mjs` | 漏洞采集：CISA KEV、NVD API 2.0、GHSA，质量门槛、排序与 50 条限额，只读取漏洞状态 |
+| `scripts/dedupe.mjs` | 主清单的规范化、指纹、旧闻过滤和状态读写 |
+| `scripts/vuln-dedupe.mjs` | 漏洞指纹、别名合并、旧闻过滤和漏洞状态读写 |
+| `scripts/summarize.mjs` | 读取采集材料和 `ai-news-daily`、`sepia` 规则，分两次调用 DSH headless，拼接并写入日报 |
+| `scripts/validate.mjs` | 对报告做确定性校验：结构、编号、数量、字段、链接来源、GitHub 合集、论文下限等 |
+| `scripts/commit-state.mjs` | 校验通过后写入 `state/seen.json` 和 `state/vuln-seen.json` |
+| `scripts/update-readme-index.mjs` | 扫描 `reports/YYYY-MM/YYYY_MM_DD.md`，生成 README 顶部标记之间的索引；支持 `--readme`、`--reports-root` 或环境变量 `README_PATH`、`REPORTS_ROOT` |
+| `scripts/update-skills.mjs` | 按 `skills.lock.json` 同步三个第三方技能的最新版本，只使用 Node 内置模块和 `git` |
+| `skills.lock.json` | 锁定 `news-aggregator-skill`、`dailypaper-skills`、`sepia` 的上游仓库、提交和包含文件 |
+| `.dsh/skills/` | 四个技能的隔离副本：`ai-news-daily`（项目自有）、`news-aggregator-skill`、`dailypaper-skills`、`sepia`（后三个由同步脚本更新） |
+| `state/seen.json` | 主清单已见指纹与首次收录日期 |
+| `state/vuln-seen.json` | 漏洞已见指纹与首次收录日期 |
+| `tests/` | 离线测试：采集解析与编排、回退、去重、状态提交、报告校验、生成提示词、技能同步、README 索引等；不调用模型或外部 API |
+| `raw/` | 运行时的采集材料、提示词和原始输出，被 `.gitignore` 忽略，不进入仓库；失败时作为诊断 artifact 上传 |
+| `package.json`、`package-lock.json` | Node 24 依赖与脚本入口：`collect`、`collect:vulns`、`summarize`、`validate`、`commit-state`、`test`、`sync-skills` |
+
+### 本地维护命令
+
+日常发布由 GitHub Actions 完成，本地通常是离线测试和索引检查：
+
+```powershell
+npm ci
+npm test
+node scripts/update-readme-index.mjs
 ```
 
-`raw/YYYY_MM_DD/` 在采集和生成过程中还会出现 `digest.md`、`prompt.md`、`model-output.md`、`dsh-stderr.log`，这些文件都不会进入 git。当前仓库中可能还留有旧版报告和旧版 `state/seen.json`；维护者会在清理并重跑新版后更新它们。
+- `npm test` 只跑离线测试，不需要 `DSH_TOKEN`，也不访问新闻源或模型；CI 的 Secret 只用于实际 summarize 步骤。
+- 手动修改了 `reports/` 或想核对索引时，运行 `node scripts/update-readme-index.mjs`；脚本只替换 README 两个标记之间的内容，没有标记时才插入到第一个一级标题之后，内容没变不会写文件，写入先写同目录临时文件再原子替换。无效日期文件会被忽略。
+- 要在本地执行完整采集与 DSH 生成，需要 Node 24、Python 环境、可用的 DSH 凭据以及各公开来源的访问条件；这不是本项目的常规使用方式，日常请通过 Actions 手动触发或定时运行。
 
-## 维护命令与首次启用
+## 验证状态
 
-项目按 GitHub Actions 无人值守运行设计。日常不需要在本地启动服务；下面命令主要用于排查和维护：
+以下是本次改版在本地实际做过的验证；GitHub Actions 上的完整新版流程尚未实际运行，不能把本地测试当成 CI 已通过。
 
-| 命令 | 用途 |
-| --- | --- |
-| `npm ci` | 按 lockfile 安装依赖；需要 Node 24 |
-| `npm test` | 运行全部离线测试，不访问模型和外部 API |
-| `node scripts/update-skills.mjs` | 手动检查并同步第三方技能；默认警告回退，失败不阻断 |
-| `STRICT_SKILL_SYNC=1 node scripts/update-skills.mjs` | 同上，但同步失败时退出码为 1，用于严格核对 |
-| `REPORT_DATE=YYYY-MM-DD npm run validate` | 在已有 `raw/YYYY_MM_DD/` 和当天报告时本地校验报告 |
-
-首次启用或切换版本时，维护者需要确认：
-
-1. 仓库中已提交当前固定版本的 `.dsh/skills/news-aggregator-skill`、`PROVENANCE.md` 和 `skills.lock.json`。
-2. `state/seen.json` 存在且是合法状态。首次从空状态开始时应是合法空状态；如果从旧版模板切换，需要先清理旧版报告和旧状态，避免旧报告触发跳过或旧条目占据候选名额。
-3. 仓库 Actions Secret 中配置了有效的 `DSH_TOKEN`。
-4. 仓库允许 Actions 使用 `contents: write` 权限推送，`main` 分支保护没有阻止该工作流提交。
-5. 手动触发一次工作流，确认首个新版日报成功生成、校验通过并提交；在确认成功之前，本说明会保持“本版待 Actions 验证”的状态。
-
-## 已知边界
-
-- 本版（6 板块、最多 100 条、新版技能同步）尚未在 GitHub Actions 上跑通，当前仓库里可能仍是旧版报告和状态；不要把这部分当作线上已跑通的能力。
-- 来源固定为 `config/sources.json` 中的 20 个 RSS/Atom 和 6 个通道，不覆盖整个互联网，也不保证当天所有 AI 大事都能抓到。单个来源失败、API 限额、源站摘要缺失都会影响候选数量。
-- 去重基于 URL 和标题指纹，不做语义或事件级去重；同一事件不同链接的报道可能同时进入原始候选，只有 raw 总数超过 100 时才允许在成文中合并。
-- 论文内容主要依据标题和摘要，`局限与注意` 在摘要未说明时只能写固定提示，不能代替阅读全文。
-- 校验负责格式、数量、来源和字数等硬性条件，不负责事实核查，也不能保证每一句判断都准确。
-- 第三方技能默认允许在同步失败时回退到固定版本；上游规则发生变化时，仍以本项目适配层和校验约束为准，超出规则范围的问题需要维护者人工检查。
-- 上游 README 标注 MIT，但固定提交没有独立 LICENSE 文件；再分发前应向上游确认许可证文本。
+- 2026-12-30 在仓库根目录运行 `npm test`：137 项测试全部通过（0 失败、0 跳过），模型和外部采集接口都没有被调用。
+- 本文件写入后运行 `node scripts/update-readme-index.mjs` 更新顶部索引；当前 `reports/` 中还没有日报，索引内容为“暂无日报”；连续运行两次不改动 README，说明索引更新是幂等的。
+- 尚未验证的部分：新版的 `collect`、`collect:vulns`、`summarize` 和 `.github/workflows/daily.yml` 在 GitHub Actions 上的真实端到端运行（包括 Secret、Python 依赖、DSH 调用、校验和提交推送）。这些需要在首次提交后用一次真实运行观察确认。

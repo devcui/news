@@ -5,6 +5,12 @@ on:
     # 16:00 UTC = 00:00 Asia/Shanghai on the next calendar day.
     - cron: '0 16 * * *'
   workflow_dispatch:
+    inputs:
+      date:
+        description: 'Report date in YYYY-MM-DD (Asia/Shanghai); empty means today or the configured override'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -17,24 +23,62 @@ jobs:
   daily:
     name: Generate daily AI news report
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 150
     steps:
-      - name: Compute report date (Asia/Shanghai)
-        run: |
-          REPORT_DATE="$(TZ=Asia/Shanghai date +%F)"
-          echo "REPORT_DATE=${REPORT_DATE}" >> "$GITHUB_ENV"
-          echo "Report date: ${REPORT_DATE}"
-
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
 
+      - name: Compute report date (Asia/Shanghai)
+        id: report_date
+        env:
+          DISPATCH_DATE: ${{ github.event.inputs.date }}
+          VARS_REPORT_DATE: ${{ vars.REPORT_DATE }}
+          VARS_TARGET_DATE: ${{ vars.TARGET_DATE }}
+        run: |
+          set -euo pipefail
+          # Precedence: workflow_dispatch date > REPORT_DATE > vars.REPORT_DATE >
+          # TARGET_DATE > vars.TARGET_DATE > today's date in Asia/Shanghai.
+          REQUESTED_DATE="${DISPATCH_DATE:-${REPORT_DATE:-${VARS_REPORT_DATE:-${TARGET_DATE:-${VARS_TARGET_DATE:-}}}}}"
+          if [ -z "$REQUESTED_DATE" ]; then
+            REPORT_DATE="$(TZ=Asia/Shanghai date +%F)"
+            DATE_SOURCE="Asia/Shanghai clock"
+          else
+            REPORT_DATE="$REQUESTED_DATE"
+            DATE_SOURCE="override"
+          fi
+          if ! [[ "$REPORT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error::Invalid report date override: expected YYYY-MM-DD."
+            exit 1
+          fi
+          if [ "$(date -u -d "${REPORT_DATE}T00:00:00Z" +%F 2>/dev/null || true)" != "$REPORT_DATE" ]; then
+            echo "::error::Invalid report date override: not a real calendar date."
+            exit 1
+          fi
+          REPORT_MONTH="${REPORT_DATE%-*}"
+          REPORT_DIR="reports/${REPORT_MONTH}"
+          REPORT_FILE="${REPORT_DIR}/${REPORT_DATE//-/_}.md"
+          {
+            echo "REPORT_DATE=${REPORT_DATE}"
+            echo "REPORT_MONTH=${REPORT_MONTH}"
+            echo "REPORT_DIR=${REPORT_DIR}"
+            echo "REPORT_FILE=${REPORT_FILE}"
+          } >> "$GITHUB_ENV"
+          {
+            echo "report_date=${REPORT_DATE}"
+            echo "report_month=${REPORT_MONTH}"
+            echo "report_file=${REPORT_FILE}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Report date: ${REPORT_DATE} (${DATE_SOURCE}); report file: ${REPORT_FILE}"
+
       - name: Check whether today's report already exists
         id: existing
+        env:
+          REPORT_FILE: ${{ steps.report_date.outputs.report_file }}
         run: |
-          REPORT_FILE="${REPORT_DATE//-/_}.md"
+          set -euo pipefail
           if [ -f "$REPORT_FILE" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "Report ${REPORT_FILE} already exists; skipping collection, generation, validation and commit."
@@ -48,94 +92,154 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+          cache-dependency-path: package-lock.json
 
-      - name: Install dependencies
+      - name: Set up Python 3.12
+        if: steps.existing.outputs.exists != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .dsh/skills/news-aggregator-skill/requirements.txt
+
+      - name: Install Node dependencies
         if: steps.existing.outputs.exists != 'true'
         run: npm ci
+        timeout-minutes: 10
 
+      # No STRICT_SKILL_SYNC: normal mode warns on sync failures and keeps committed pins.
       - name: Sync latest third-party skills
         if: steps.existing.outputs.exists != 'true'
         run: node scripts/update-skills.mjs
-        timeout-minutes: 6
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run tests
         if: steps.existing.outputs.exists != 'true'
         run: npm test
+        timeout-minutes: 10
+
+      # cclank requirements.txt only contains requests and beautifulsoup4; Playwright is not installed.
+      - name: Install Python dependencies
+        if: steps.existing.outputs.exists != 'true'
+        run: python -m pip install -r .dsh/skills/news-aggregator-skill/requirements.txt
         timeout-minutes: 5
 
       - name: Collect candidates
         if: steps.existing.outputs.exists != 'true'
         run: npm run collect
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Collect vulnerability intelligence
+        if: steps.existing.outputs.exists != 'true'
+        run: npm run collect:vulns
+        timeout-minutes: 10
+        env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+          NEWS_VULN_STATE_FILE: state/vuln-seen.json
 
       - name: Summarize with DSH
         if: steps.existing.outputs.exists != 'true'
         run: npm run summarize
-        # The script's own DSH timeout is 15 minutes; give it one extra minute
-        # to stop the child process and save diagnostics before this step is killed.
-        timeout-minutes: 16
+        timeout-minutes: 30
         env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
           DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
+          # summarize.mjs makes two sequential DSH calls (main list, then vulnerabilities).
+          # 14 minutes per call leaves headroom inside the 30 minute step timeout.
+          DSH_TIMEOUT_MS: '840000'
 
       - name: Validate report
         if: steps.existing.outputs.exists != 'true'
         run: npm run validate
+        timeout-minutes: 5
+        env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
+
+      - name: Update README report index
+        if: steps.existing.outputs.exists != 'true'
+        run: node scripts/update-readme-index.mjs
+        timeout-minutes: 5
+        env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
+          REPORT_FILE: ${{ steps.report_date.outputs.report_file }}
 
       - name: Update dedupe state
         if: steps.existing.outputs.exists != 'true'
         run: npm run commit-state
+        timeout-minutes: 5
+        env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
+          NEWS_VULN_STATE_FILE: state/vuln-seen.json
 
-      - name: Commit and push report, state, and synced skills
+      - name: Commit and push report, README, state, and synced skills
         if: steps.existing.outputs.exists != 'true'
+        timeout-minutes: 10
+        env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
+          REPORT_FILE: ${{ steps.report_date.outputs.report_file }}
         run: |
           set -euo pipefail
-          REPORT_FILE="${REPORT_DATE//-/_}.md"
-          if [ ! -f "$REPORT_FILE" ]; then
-            echo "::error::Expected report file $REPORT_FILE was not generated."
-            exit 1
-          fi
-          if [ ! -f state/seen.json ]; then
-            echo "::error::Expected dedupe state state/seen.json was not written."
-            exit 1
-          fi
+          for required_path in \
+            "$REPORT_FILE" \
+            README.md \
+            state/seen.json \
+            state/vuln-seen.json \
+            skills.lock.json \
+            .dsh/skills/news-aggregator-skill \
+            .dsh/skills/dailypaper-skills; do
+            if [ ! -e "$required_path" ]; then
+              echo "::error::Expected report or state path was not produced: ${required_path}"
+              exit 1
+            fi
+          done
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add -A -- .dsh/skills/news-aggregator-skill skills.lock.json
-          git add -- "$REPORT_FILE" state/seen.json
+          git add -- "$REPORT_FILE" README.md state/seen.json state/vuln-seen.json skills.lock.json
+          git add -A -- .dsh/skills/news-aggregator-skill .dsh/skills/dailypaper-skills
+          if [ -d .dsh/skills/sepia ] && [ -n "$(ls -A .dsh/skills/sepia 2>/dev/null || true)" ]; then
+            git add -A -- .dsh/skills/sepia
+          fi
+
           if git diff --cached --quiet; then
-            echo "No report, state, or synced skill changes to commit; nothing to push."
+            echo "No report, README index, state, lockfile, or synced skill changes to commit; nothing to push."
             exit 0
           fi
 
           git commit -m "chore: publish AI daily report ${REPORT_DATE}"
 
           for attempt in 1 2 3; do
-            git pull --rebase origin main
-            if git push origin HEAD:main; then
-              echo "Published ${REPORT_FILE}, state/seen.json, and any synced skills to main."
+            echo "Publish attempt ${attempt}/3"
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              echo "Published ${REPORT_FILE}, README index, state files, lockfile, and synced skills to main."
               exit 0
             fi
-            echo "Push attempt ${attempt} failed; retrying..."
-            sleep 5
+            git rebase --abort 2>/dev/null || true
+            if [ "$attempt" -lt 3 ]; then
+              sleep 5
+            fi
           done
 
-          echo "::error::Failed to push report and state to main."
+          echo "::error::Failed to publish report and state to main after 3 attempts."
           exit 1
 
       - name: Upload diagnostics on failure
-        if: failure() && steps.existing.outputs.exists != 'true'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: daily-debug-${{ github.run_id }}
           path: |
-            raw/${{ env.REPORT_DATE }}/raw.json
-            raw/${{ env.REPORT_DATE }}/digest.md
-            raw/${{ env.REPORT_DATE }}/prompt.md
-            raw/${{ env.REPORT_DATE }}/model-output.md
-            raw/${{ env.REPORT_DATE }}/dsh-stderr.log
+            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/
+            state/seen.json
+            state/vuln-seen.json
+            skills.lock.json
           if-no-files-found: ignore
           retention-days: 7

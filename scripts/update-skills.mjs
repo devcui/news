@@ -18,8 +18,11 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const LOCK_FILE_NAME = 'skills.lock.json';
-export const LOCK_VERSION = 1;
+export const LOCK_VERSION = 2;
+const LEGACY_LOCK_VERSION = 1;
 export const TOOL_NAME = 'update-skills';
+export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -65,13 +68,16 @@ function pathsOverlap(a, b) {
 /** Validate the lock structure and reject paths that could escape the repo. */
 export function validateLock(lock) {
   if (!isPlainObject(lock)) throw lockError('根节点必须是 JSON 对象');
-  if (lock.version !== LOCK_VERSION) throw lockError(`version 必须为 ${LOCK_VERSION}`);
+  if (lock.version !== LOCK_VERSION && lock.version !== LEGACY_LOCK_VERSION) {
+    throw lockError(`version 必须为 ${LEGACY_LOCK_VERSION}（旧单技能格式）或 ${LOCK_VERSION}`);
+  }
   if (lock.tool !== TOOL_NAME) throw lockError(`tool 必须为 "${TOOL_NAME}"`);
   if (!Array.isArray(lock.skills) || lock.skills.length === 0) {
     throw lockError('skills 必须是非空数组');
   }
 
   const names = new Set();
+  const installDirs = [];
   lock.skills.forEach((skill, index) => {
     const at = `skills[${index}]`;
     if (!isPlainObject(skill)) throw lockError(`${at} 必须是对象`);
@@ -102,6 +108,13 @@ export function validateLock(lock) {
       throw lockError(`${at}.commit 必须是 40 位小写十六进制提交号`);
     }
     validateRelPath(skill.installDir, `${at}.installDir`);
+    const installKey = skill.installDir.toLowerCase();
+    for (const previous of installDirs) {
+      if (pathsOverlap(previous.key, installKey)) {
+        throw lockError(`安装目录重叠：${previous.dir} 与 ${skill.installDir}`);
+      }
+    }
+    installDirs.push({ key: installKey, dir: skill.installDir });
 
     if (!Array.isArray(skill.include) || skill.include.length === 0) {
       throw lockError(`${at}.include 必须是非空数组`);
@@ -168,6 +181,9 @@ export function validateLock(lock) {
     if (skill.license.note !== undefined && typeof skill.license.note !== 'string') {
       throw lockError(`${at}.license.note 必须是字符串`);
     }
+    if (skill.purpose !== undefined && (typeof skill.purpose !== 'string' || skill.purpose.trim() === '')) {
+      throw lockError(`${at}.purpose 必须是非空字符串`);
+    }
     if (skill.syncedAt !== undefined && skill.syncedAt !== null) {
       if (typeof skill.syncedAt !== 'string' || Number.isNaN(Date.parse(skill.syncedAt))) {
         throw lockError(`${at}.syncedAt 必须是 ISO 时间字符串`);
@@ -191,7 +207,9 @@ export async function loadLock(lockPath) {
   } catch (err) {
     throw new Error(`${path.basename(lockPath)} 不是合法 JSON：${err.message}`);
   }
-  return validateLock(parsed);
+  const validated = validateLock(parsed);
+  // Version 1 (single-skill) locks stay readable; an update writes them as v2.
+  return validated.version === LOCK_VERSION ? validated : { ...validated, version: LOCK_VERSION };
 }
 
 /** Parse `git ls-remote <repo> refs/heads/<branch>` output. */
@@ -211,7 +229,9 @@ export function parseRemoteHead(stdout, branch) {
 }
 
 export function isStrictEnv(env = process.env) {
-  return /^(1|true)$/i.test(String(env?.STRICT_SKILL_SYNC ?? '').trim());
+  return ['STRICT_SKILL_SYNC', 'STRICT_SYNC'].some((key) =>
+    /^(1|true)$/i.test(String(env?.[key] ?? '').trim()),
+  );
 }
 
 /** Run git without a shell, with prompts disabled and errors redacted. */
@@ -280,7 +300,10 @@ async function walkIncluded(cloneDir, rel, out) {
     if (entry.isDirectory()) {
       await walkIncluded(cloneDir, childRel, out);
     } else if (entry.isFile()) {
-      out.push({ rel: childRel, abs: path.join(dir, entry.name) });
+      const abs = path.join(dir, entry.name);
+      const stat = await fs.stat(abs);
+      if (!stat.isFile()) throw new Error(`上游包含不支持的文件类型：${childRel}`);
+      out.push({ rel: childRel, abs, size: stat.size });
     } else {
       throw new Error(`上游包含不支持的文件类型：${childRel}`);
     }
@@ -305,7 +328,7 @@ async function collectIncludedFiles(cloneDir, include, exclude) {
     if (stat.isDirectory()) {
       await walkIncluded(cloneDir, item, collected);
     } else if (stat.isFile()) {
-      collected.push({ rel: item, abs });
+      collected.push({ rel: item, abs, size: stat.size });
     } else {
       throw new Error(`上游同步项类型不受支持：${item}`);
     }
@@ -313,9 +336,17 @@ async function collectIncludedFiles(cloneDir, include, exclude) {
 
   const seen = new Set();
   const files = [];
+  let totalBytes = 0;
   for (const file of collected) {
     if (exclude.some((exc) => pathsOverlap(file.rel, exc))) {
       throw new Error(`上游文件 ${file.rel} 命中 exclude，配置冲突`);
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      throw new Error(`上游文件超过单文件大小限制（${MAX_FILE_BYTES} 字节）：${file.rel}`);
+    }
+    totalBytes += file.size;
+    if (totalBytes > MAX_TOTAL_BYTES) {
+      throw new Error(`上游同步文件总大小超过限制（${MAX_TOTAL_BYTES} 字节）`);
     }
     if (seen.has(file.rel)) throw new Error(`上游同步项产出重复文件：${file.rel}`);
     seen.add(file.rel);
@@ -443,7 +474,8 @@ export async function syncSkill({
     { cwd: tmpRoot, timeoutMs: LS_REMOTE_TIMEOUT_MS, env },
   );
   const latest = parseRemoteHead(remoteStdout, skill.branch);
-  if (latest === pinned) {
+  const localExists = await pathExists(installDir);
+  if (latest === pinned && localExists) {
     const counts = await countInstalledFiles(installDir, skill);
     return {
       status: 'up-to-date',
@@ -495,7 +527,8 @@ export async function syncSkill({
       throw new Error(`无法识别上游提交号：${redactSecrets(newCommit)}`);
     }
 
-    if (newCommit === pinned) {
+    const commitChanged = newCommit !== pinned;
+    if (!commitChanged && localExists) {
       const counts = await countInstalledFiles(installDir, skill);
       return {
         status: 'up-to-date',
@@ -546,7 +579,7 @@ export async function syncSkill({
       stagingDir = null;
 
       syncedAt = now().toISOString();
-      await persistCommit({ commit: newCommit, syncedAt });
+      if (commitChanged) await persistCommit({ commit: newCommit, syncedAt });
     } catch (err) {
       let rollbackError = null;
       try {
@@ -570,11 +603,11 @@ export async function syncSkill({
     }
 
     return {
-      status: 'updated',
+      status: commitChanged ? 'updated' : 'installed',
       name: skill.name,
       previousCommit: pinned,
       commit: newCommit,
-      syncedAt,
+      syncedAt: commitChanged ? syncedAt : null,
       managed: managedFiles.length,
       preserved: preservedCount,
       other: 0,
@@ -601,6 +634,9 @@ export function formatResult(result) {
   if (result.status === 'up-to-date') {
     return `已是最新：${result.name} @ ${result.commit}；${counts}`;
   }
+  if (result.status === 'installed') {
+    return `已安装 ${result.name} @ ${result.commit}；${counts}`;
+  }
   return `已更新 ${result.name}：${result.previousCommit} → ${result.commit}；${counts}`;
 }
 
@@ -625,10 +661,10 @@ export async function runSkillSync({
     const message = redactSecrets(err?.message ?? String(err));
     if (strict) {
       warn(`[update-skills] 错误：无法加载技能锁定配置：${message}`);
-      warn('[update-skills] STRICT_SKILL_SYNC=1：技能同步失败，退出码 1。');
+      warn('[update-skills] STRICT_SKILL_SYNC=1（或 STRICT_SYNC=1）：技能同步失败，退出码 1。');
     } else {
       warn(`[update-skills] 警告：无法加载技能锁定配置：${message}`);
-      warn('[update-skills] 继续使用仓库中已提交的本地技能版本；如需让同步失败中断流水线，请设置 STRICT_SKILL_SYNC=1。');
+      warn('[update-skills] 继续使用仓库中已提交的本地技能版本；如需让同步失败中断流水线，请设置 STRICT_SKILL_SYNC=1（或 STRICT_SYNC=1）。');
     }
     return { ok: false, strict, results: [], failures: [{ skill: null, error: err }] };
   }
@@ -677,9 +713,9 @@ export async function runSkillSync({
 
   if (failures.length > 0) {
     if (strict) {
-      warn('[update-skills] STRICT_SKILL_SYNC=1：技能同步失败，退出码 1。');
+      warn('[update-skills] STRICT_SKILL_SYNC=1（或 STRICT_SYNC=1）：技能同步失败，退出码 1。');
     } else {
-      warn('[update-skills] 已跳过本次技能更新；如需让同步失败中断流水线，请设置 STRICT_SKILL_SYNC=1。');
+      warn('[update-skills] 已跳过本次失败的技能更新；其他技能不受影响。如需让同步失败中断流水线，请设置 STRICT_SKILL_SYNC=1（或 STRICT_SYNC=1）。');
     }
   }
   return { ok: failures.length === 0, strict, results, failures };
@@ -704,7 +740,7 @@ if (isMain) {
       console.error(`[update-skills] ${strict ? '错误' : '警告'}：技能同步发生未预期错误：${message}`);
       if (!strict) {
         console.error(
-          '[update-skills] 继续使用已提交的本地技能版本；如需让同步失败中断流水线，请设置 STRICT_SKILL_SYNC=1。',
+          '[update-skills] 继续使用已提交的本地技能版本；如需让同步失败中断流水线，请设置 STRICT_SKILL_SYNC=1（或 STRICT_SYNC=1）。',
         );
       }
       process.exitCode = strict ? 1 : 0;

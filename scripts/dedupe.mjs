@@ -242,17 +242,70 @@ export function titleKey(rawTitle) {
 }
 
 /**
- * Return all raw fingerprint keys for an item (URL key plus informative title key).
- * The item shape only needs `url` and `title`.
+ * True when an item is an aggregate container rather than one candidate.
+ * `github-top20` bundles (and any item carrying a non-empty `items` array) are
+ * transparent: only their children are deduplicated and recorded in state.
+ * In particular an empty `github-top20` bundle has no fingerprint of its own.
  */
-export function fingerprintItem(item) {
-  if (!item || typeof item !== 'object') return [];
-  const keys = [];
+export function isAggregateItem(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  if (item.type === 'github-top20') return true;
+  return Array.isArray(item.items) && item.items.length > 0;
+}
+
+function collectFingerprintKeys(item, keys, visited) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+  if (isAggregateItem(item)) {
+    if (visited.has(item)) return;
+    visited.add(item);
+    if (Array.isArray(item.items)) {
+      for (const child of item.items) collectFingerprintKeys(child, keys, visited);
+    }
+    return;
+  }
   const byUrl = urlKey(item.url);
-  if (byUrl) keys.push(byUrl);
+  if (byUrl && !keys.includes(byUrl)) keys.push(byUrl);
   const byTitle = titleKey(item.title);
   if (byTitle && !keys.includes(byTitle)) keys.push(byTitle);
+}
+
+/**
+ * Return all raw fingerprint keys for an item (URL key plus informative title key).
+ * Plain candidates only need `url` and `title`. Aggregate items (`type:
+ * 'github-top20'` or a non-empty `items` array) never produce their own
+ * title/url keys: the result is the deduplicated union of their children's
+ * keys, recursively. An empty aggregate returns [].
+ */
+export function fingerprintItem(item) {
+  const keys = [];
+  collectFingerprintKeys(item, keys, new WeakSet());
   return keys;
+}
+
+function flattenInto(items, flattened, visited) {
+  if (!Array.isArray(items)) return;
+  for (const item of items) {
+    if (isAggregateItem(item)) {
+      if (visited.has(item)) continue;
+      visited.add(item);
+      flattenInto(Array.isArray(item.items) ? item.items : [], flattened, visited);
+      continue;
+    }
+    flattened.push(item);
+  }
+}
+
+/**
+ * Expand aggregate bundles into their leaf candidates in deterministic order.
+ * Plain candidates pass through unchanged. Bundles themselves are never
+ * returned, so callers can apply per-item dedupe and limits to GitHub repos
+ * inside a `github-top20` bundle without treating the daily bundle as one
+ * candidate. An aggregate with no children expands to nothing.
+ */
+export function flattenCandidateItems(items) {
+  const flattened = [];
+  flattenInto(items, flattened, new WeakSet());
+  return flattened;
 }
 
 /**
@@ -382,7 +435,9 @@ export function selectCandidates(deduper, items, { limit = Number.POSITIVE_INFIN
   const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : Number.POSITIVE_INFINITY;
   const selected = [];
   if (max === 0) return selected;
-  for (const item of items ?? []) {
+  // Aggregate bundles are transparent containers: their internal items are
+  // deduplicated and selected independently, never the bundle title/url.
+  for (const item of flattenCandidateItems(items)) {
     if (selected.length >= max) break;
     const result = deduper.accept(item);
     if (result.accepted) selected.push(item);
@@ -434,7 +489,9 @@ export function selectReportCandidates(deduper, candidates = {}, limits = {}) {
   const before = deduper.stats;
   function selectForSource(sourceId, items, limit) {
     const sourceBefore = deduper.stats;
-    const available = Array.isArray(items) ? items : [];
+    // Expand any aggregate bundle first so limits and dedupe apply to its
+    // internal candidates individually.
+    const available = flattenCandidateItems(items);
     const selected = selectCandidates(deduper, available, { limit });
     const sourceAfter = deduper.stats;
     bySource[sourceId] = {
@@ -655,8 +712,10 @@ export function createEmptyState({ updatedAt = new Date().toISOString(), seen = 
 /**
  * Return a new state with every key of every item recorded under `reportDate`.
  * Existing first-seen dates are preserved; duplicate items/keys are ignored.
- * Never mutates the input state. Items with no usable URL/title are counted as
- * `unkeyed` and cannot be recorded.
+ * Never mutates the input state. Aggregate items contribute the union of their
+ * internal items' keys via `itemHashes`; the bundle's own title/url are never
+ * recorded. Items with no usable URL/title are counted as `unkeyed` and cannot
+ * be recorded.
  */
 export function markItemsSeen(state, items, reportDate) {
   if (!isValidCalendarDate(reportDate)) {
@@ -736,6 +795,10 @@ export async function commitSeenItems({ statePath, items, reportDate, now = new 
 
 /**
  * Read raw/<REPORT_DATE>/raw.json and validate the three final candidate arrays.
+ * Supports both v1 raw files (`githubTop20` holding plain repository entries)
+ * and v2 raw files (`schemaVersion: 2`, `githubTop20` holding zero or one
+ * `github-top20` bundle). Extra fields such as `schemaVersion` and
+ * `meta.targetN` are preserved untouched.
  */
 export async function readRawReport(rawPath) {
   if (typeof rawPath !== 'string' || rawPath.trim() === '') {
@@ -769,6 +832,8 @@ export async function readRawReport(rawPath) {
  * Mark exactly the final candidates actually sent to the model
  * (`frontier`, `githubTop20`, `papers` from raw.json) as seen. Anything not in
  * these arrays (filtered candidates, items dropped by limits) is not marked.
+ * For v2 raw files, `githubTop20` bundles contribute only their internal
+ * repository items' hashes; the daily bundle's own title/url are never stored.
  */
 export async function commitRawReport({ rawPath, statePath, reportDate, now = new Date() } = {}) {
   if (typeof rawPath !== 'string' || rawPath.trim() === '') {

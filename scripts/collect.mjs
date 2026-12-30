@@ -1,40 +1,128 @@
 #!/usr/bin/env node
 /**
  * Deterministically collect today's candidate material for the AI daily digest.
- * No model or API key is used here; every item keeps its source URL and timestamp.
+ *
+ * Orchestration only: third-party skill scripts do the fetching
+ * (cclank news-aggregator-skill for news/community/RSS, huangkiki
+ * dailypaper-skills for papers and GitHub Trending). This module parses their
+ * output, filters/dedupes/selects candidates, and extracts full text for the
+ * final frontier selection only. No model or AI API is called here.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as cheerio from 'cheerio';
 import { XMLParser } from 'fast-xml-parser';
+import { Readability } from '@mozilla/readability';
+import { parseHTML } from 'linkedom';
 import {
-  PAPER_COMBINED_LIMIT,
   createDeduper,
+  itemHashes,
   loadSeenState,
+  normalizeTitle,
   resolveStatePath,
-  selectReportCandidates,
 } from './dedupe.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const config = JSON.parse(await fs.readFile(path.join(ROOT, 'config', 'sources.json'), 'utf8'));
-const NOW = new Date();
-const UA = 'Mozilla/5.0 (compatible; AI-News-Digest/1.0; +https://github.com/devcui/news)';
+const UA = 'Mozilla/5.0 (compatible; AI-News-Digest/2.0; +https://github.com/devcui/news)';
+const ARTICLE_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const ARTICLE_HEADERS = {
+  'User-Agent': ARTICLE_UA,
+  Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7,ja;q=0.6,ko;q=0.5',
+};
 
-function reportDateIn(timeZone, now = new Date()) {
+const AI_KEYWORDS = [
+  'AI',
+  'LLM',
+  'GPT',
+  'Claude',
+  'Gemini',
+  'agent',
+  'machine learning',
+  'deep learning',
+  'reasoning',
+  'multimodal',
+  'diffusion',
+  'transformer',
+  'reinforcement learning',
+  'RAG',
+  'vision language',
+  'speech',
+  'robotics',
+  'benchmark',
+  'open source',
+];
+
+const DEFAULT_CCLANK_SOURCES = [
+  { id: 'hackernews', key: 'hackernews', name: 'Hacker News', lang: 'en', kind: 'forum', fetchLimit: 30, timeoutMs: 90000, keywords: AI_KEYWORDS },
+  { id: 'devto', key: 'devto', name: 'Dev.to', lang: 'en', kind: 'community', fetchLimit: 25, timeoutMs: 75000 },
+  { id: 'lobsters', key: 'lobsters', name: 'Lobsters', lang: 'en', kind: 'community', fetchLimit: 25, timeoutMs: 75000 },
+  { id: 'ai_newsletters', key: 'ai_newsletters', name: 'AI Newsletters', lang: 'en', kind: 'newsletter', fetchLimit: 20, timeoutMs: 90000 },
+  { id: 'aihot', key: 'aihot', name: 'AIHot', lang: 'zh', kind: 'media', fetchLimit: 40, timeoutMs: 75000 },
+  { id: 'import_ai', key: 'import_ai', name: 'Import AI', lang: 'en', kind: 'newsletter', fetchLimit: 15, timeoutMs: 75000 },
+  { id: 'latentspace_ainews', key: 'latentspace_ainews', name: 'Latent Space', lang: 'en', kind: 'newsletter', fetchLimit: 15, timeoutMs: 75000 },
+];
+
+const DEFAULT_LIMITS = {
+  hn: 10,
+  hnHours: 48,
+  hnMinPoints: 30,
+  qiita: 5,
+  githubTop: 20,
+  githubSearchDays: 7,
+  githubSearchPerPage: 50,
+  githubReadmeMaxChars: 1200,
+  githubTimeoutMs: 45000,
+  targetTotal: 100,
+  targetPapers: 25,
+  minPapers: 20,
+  frontierPerFeed: 4,
+  frontierCclankCap: 12,
+  frontierHnCap: 10,
+  frontierQiitaCap: 5,
+  frontierPerLangFloor: 4,
+  maxPerSource: 4,
+  cclankTimeoutMs: 75000,
+  rssTimeoutMs: 60000,
+  feedPerFetchLimit: 3,
+  feedTotalLimit: 160,
+  feedLookbackDefault: 7,
+  paperDays: 3,
+  paperTimeoutMs: 90000,
+  hfDates: 3,
+  papersFallbackTarget: 60,
+  readabilityConcurrency: 6,
+  readabilityTimeoutMs: 10000,
+  readabilityMaxBytes: 2 * 1024 * 1024,
+  readabilityMaxChars: 6000,
+  readabilityMinSummary: 300,
+  hnExcerptMaxChars: 1200,
+  githubReadmeConcurrency: 5,
+  hnExcerptTimeoutMs: 9000,
+};
+
+const REPORT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isCalendarDate(value) {
+  if (typeof value !== 'string' || !REPORT_DATE_RE.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function reportDateIn(timeZone, now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
+    timeZone: timeZone || 'Asia/Shanghai',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(now);
   const pick = (type) => parts.find((p) => p.type === type)?.value;
   return `${pick('year')}-${pick('month')}-${pick('day')}`;
-}
-
-const REPORT_DATE = process.env.REPORT_DATE || reportDateIn(config.timezone, NOW);
-if (!/^\d{4}-\d{2}-\d{2}$/.test(REPORT_DATE)) {
-  throw new Error(`REPORT_DATE must be YYYY-MM-DD, got: ${REPORT_DATE}`);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -60,6 +148,11 @@ function textOf(value) {
   return '';
 }
 
+function truncateText(text, max) {
+  if (max > 0 && text.length > max) return `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+  return text;
+}
+
 function cleanText(value, max = 360) {
   let text = '';
   try {
@@ -73,10 +166,9 @@ function cleanText(value, max = 360) {
   return truncateText(text, max);
 }
 
-function truncateText(text, max) {
-  if (max > 0 && text.length > max) return `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
-  return text;
-}
+/* -------------------------------------------------------------------------- */
+/* Readable excerpt extraction (cheerio; also used by HN enrichment)           */
+/* -------------------------------------------------------------------------- */
 
 const EXCERPT_DEFAULT_MAX_CHARS = 1200;
 const EXCERPT_MIN_PARAGRAPH_CHARS = 40;
@@ -112,7 +204,11 @@ const EXCERPT_NOISE_SELECTOR = [
   '[role="contentinfo"]',
   '[aria-hidden="true"]',
 ].join(', ');
-const EXCERPT_NOISE_TEXT_RE = /^(?:we use cookies|this (?:site|website|page) uses cookies|cookies? (?:help|are used|to improve)|by (?:continuing|using (?:this|our) (?:site|website|services?))|accept (?:all )?cookies|cookie (?:policy|settings)|subscribe\b|sign (?:in|up)\b|log in\b|advertisement\b|share (?:this|on)\b|follow us\b|related (?:articles|posts|stories)\b|read more\b|skip to\b)/i;
+const EXCERPT_NOISE_TEXT_RE = /^(?:we use cookies|this (?:site|website|page) uses cookies|cookies? (?:help|are used|to improve)|by (?:continuing|using (?:this|our) (?:site|website|services?))|accept (?:all )?cookies|cookie (?:policy|settings)|privacy (?:settings|policy|choices)|manage (?:your )?(?:choices|preferences|cookies)|subscribe\b|sign (?:in|up)\b|log in\b|advertisement\b|share (?:this|on)\b|follow us\b|related (?:articles|posts|stories)\b|read more\b|skip to\b)/i;
+
+function isBoilerplateLead(text) {
+  return EXCERPT_NOISE_TEXT_RE.test(String(text || '').trim().slice(0, 160));
+}
 
 function normalizeExcerptText(value) {
   return String(value || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
@@ -153,7 +249,7 @@ function metaDescriptionFrom($) {
 }
 
 function limitExcerpt(text, maxChars) {
-  if (text.length <= maxChars) return text;
+  if (!(maxChars > 0) || text.length <= maxChars) return text;
   if (maxChars <= 1) return '…';
   return `${text.slice(0, maxChars - 1).trimEnd()}…`;
 }
@@ -198,6 +294,43 @@ export function extractReadableExcerpt(html, options = {}) {
   }
 }
 
+/**
+ * Extract main article text with Mozilla Readability + linkedom. Returns ''
+ * when the page cannot be parsed or has no meaningful body text.
+ */
+export function extractArticleContent(html, options = {}) {
+  const requested = Number(options?.maxChars);
+  const maxChars = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : 6000;
+  try {
+    if (typeof html !== 'string' || !html.trim() || !HTML_LIKE_RE.test(html)) return '';
+    let readableText = '';
+    try {
+      const { document } = parseHTML(html);
+      const article = new Readability(document, { charThreshold: 100 }).parse();
+      readableText = normalizeExcerptText(article?.textContent || '');
+    } catch {
+      readableText = '';
+    }
+    if (isBoilerplateLead(readableText)) {
+      // Some sites inject a privacy/cookie modal as the first readable block;
+      // prefer a clean paragraph extraction rather than keeping that noise.
+      const cleanExcerpt = extractReadableExcerpt(html, { maxChars: Math.max(maxChars, 1200) });
+      readableText = cleanExcerpt && !isBoilerplateLead(cleanExcerpt) ? cleanExcerpt : '';
+    }
+    if (readableText.length < 80) {
+      const fallback = extractReadableExcerpt(html, { maxChars: Math.max(maxChars, 1200) });
+      if (fallback.length > readableText.length) readableText = fallback;
+    }
+    return readableText ? limitExcerpt(readableText, maxChars) : '';
+  } catch {
+    return '';
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Time, language and text helpers                                             */
+/* -------------------------------------------------------------------------- */
+
 function toIso(value) {
   const text = textOf(value).trim();
   if (!text) return null;
@@ -205,11 +338,55 @@ function toIso(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
+function parseRelativeTime(value, now) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const iso = toIso(text);
+  if (iso) return iso;
+  const lower = text.toLowerCase();
+  if (lower === 'today' || lower === 'just now' || lower === 'now') return now.toISOString();
+  if (lower === 'yesterday') return new Date(now.getTime() - 86_400_000).toISOString();
+  const match = lower.match(/^(\d+)\s*(minute|hour|day)s?\s+ago$/);
+  if (match) {
+    const amount = Number(match[1]);
+    const unit = match[2] === 'minute' ? 60_000 : match[2] === 'hour' ? 3_600_000 : 86_400_000;
+    return new Date(now.getTime() - amount * unit).toISOString();
+  }
+  return null;
+}
+
 function addDays(dateStr, delta) {
   const date = new Date(`${dateStr}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + delta);
   return date.toISOString().slice(0, 10);
 }
+
+function withinLookback(publishedAt, days, referenceDate) {
+  if (!publishedAt) return true;
+  const time = new Date(publishedAt).getTime();
+  if (!Number.isFinite(time)) return true;
+  const ageDays = (new Date(`${referenceDate}T23:59:59Z`).getTime() - time) / 86_400_000;
+  return ageDays <= days && ageDays >= -2;
+}
+
+function inferLang(text) {
+  const value = String(text || '');
+  if (/[\u3040-\u30ff]/.test(value)) return 'ja';
+  if (/[\uac00-\ud7af]/.test(value)) return 'ko';
+  if (/[\u4e00-\u9fff]/.test(value)) return 'zh';
+  return 'en';
+}
+
+function langKey(lang) {
+  const value = String(lang || '').trim().toLowerCase();
+  if (value.startsWith('zh')) return 'zh';
+  if (value.startsWith('ja')) return 'ja';
+  if (value.startsWith('ko')) return 'ko';
+  if (value.startsWith('en')) return 'en';
+  return value || 'other';
+}
+
+const LANG_PRIORITY = ['en', 'zh', 'ja', 'ko'];
 
 const AI_PATTERNS = [
   /\b(?:ai|a\.i\.|agi|artificial intelligence|llm|llms|gpt|chatgpt|openai|anthropic|claude|gemini|copilot|cursor|deepseek|qwen|llama|mistral|agent|agents|agentic|rag|transformer|transformers|diffusion|machine learning|deep learning|neural|inference|fine-tun\w*|embedding|vector database|mcp|prompt|prompts|hugging face|gradio|vllm|ollama|openrouter|multimodal|reasoning|sota|benchmark|robotics?)\b/i,
@@ -221,10 +398,37 @@ const AI_PATTERNS = [
 function isAiRelated(text) {
   const haystack = String(text || '');
   if (AI_PATTERNS.some((pattern) => pattern.test(haystack))) return true;
-  // Short tokens such as "AI" or "LLM" surrounded by CJK/Hangul are still word-like.
   const lower = haystack.toLowerCase();
   return /(^|[^a-z])(ai|llm|gpt|claude|gemini|agent|agents)([^a-z]|$)/i.test(lower);
 }
+
+function makeId(prefix, url, title = '') {
+  const digest = createHash('sha1').update(`${url || ''}|${title || ''}`).digest('hex').slice(0, 12);
+  return `${prefix}-${digest}`;
+}
+
+function parseHeatValue(heat) {
+  if (typeof heat === 'number' && Number.isFinite(heat)) return Math.max(0, heat);
+  const match = String(heat ?? '').replace(/,/g, '').match(/\d+(?:\.\d+)?/);
+  return match ? Math.max(0, Number(match[0])) : 0;
+}
+
+function candidateQuality(item, nowMs) {
+  const heat = Math.min(parseHeatValue(item.heat), 800);
+  let recency = 0;
+  if (item.publishedAt) {
+    const ageHours = Math.max(0, (nowMs - new Date(item.publishedAt).getTime()) / 3_600_000);
+    recency = ageHours <= 48 ? (48 - ageHours) / 4 : 0;
+  } else {
+    recency = 3;
+  }
+  const summaryQuality = Math.min(800, String(item.summary || '').length) / 100;
+  return heat + recency + summaryQuality;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Network + subprocess primitives                                             */
+/* -------------------------------------------------------------------------- */
 
 async function readResponseText(response, maxBytes) {
   if (!maxBytes || !response.body) return response.text();
@@ -252,12 +456,13 @@ async function readResponseText(response, maxBytes) {
 
 async function fetchText(
   url,
-  { timeoutMs = 22000, headers = {}, attempts = 2, maxBytes = 0, htmlOnly = false } = {},
+  { timeoutMs = 22000, headers = {}, attempts = 2, maxBytes = 0, htmlOnly = false, fetchImpl } = {},
 ) {
   let lastError;
   for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
     try {
-      const response = await fetch(url, {
+      const fetchFn = fetchImpl || globalThis.fetch;
+      const response = await fetchFn(url, {
         redirect: 'follow',
         signal: AbortSignal.timeout(timeoutMs),
         headers: {
@@ -291,6 +496,180 @@ async function fetchText(
   }
   throw lastError;
 }
+
+export function runProcess(command, args = [], options = {}) {
+  const {
+    cwd = ROOT,
+    env = process.env,
+    timeoutMs = 75_000,
+    maxStdoutBytes = 32 * 1024 * 1024,
+    maxStderrBytes = 4 * 1024 * 1024,
+  } = options;
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(command, args, {
+        cwd,
+        env,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      resolve({ ok: false, code: null, stdout: '', stderr: '', error: error.message, timedOut: false });
+      return;
+    }
+    const out = [];
+    const err = [];
+    let outLen = 0;
+    let errLen = 0;
+    let timedOut = false;
+    let overflow = false;
+    let finished = false;
+    const finish = (result) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const kill = (reason) => {
+      if (reason === 'timeout') timedOut = true;
+      if (reason === 'overflow') overflow = true;
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+    };
+    const timer = setTimeout(() => kill('timeout'), Math.max(1000, timeoutMs));
+    child.stdout.on('data', (chunk) => {
+      outLen += chunk.length;
+      if (outLen > maxStdoutBytes) {
+        kill('overflow');
+        return;
+      }
+      out.push(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      errLen += chunk.length;
+      if (errLen <= maxStderrBytes) err.push(chunk);
+    });
+    child.on('error', (error) => {
+      finish({
+        ok: false,
+        code: null,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+        error: error.message,
+        timedOut,
+        overflow,
+      });
+    });
+    child.on('close', (code, signal) => {
+      finish({
+        ok: !timedOut && !overflow && code === 0,
+        code,
+        signal: signal || null,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+        timedOut,
+        overflow,
+        ...(timedOut ? { error: `timeout after ${timeoutMs}ms` } : {}),
+        ...(overflow ? { error: `stdout exceeded ${maxStdoutBytes} bytes` } : {}),
+      });
+    });
+  });
+}
+
+function normalizeCommandResult(result) {
+  if (typeof result === 'string' || Buffer.isBuffer(result)) {
+    return { ok: true, code: 0, stdout: String(result), stderr: '', error: '', timedOut: false };
+  }
+  const raw = result && typeof result === 'object' ? result : {};
+  const code = raw.code ?? raw.status ?? null;
+  const ok = raw.ok !== undefined ? Boolean(raw.ok) : code === 0;
+  let stdout = raw.stdout;
+  if (stdout == null) stdout = '';
+  if (typeof stdout !== 'string') stdout = JSON.stringify(stdout);
+  let stderr = raw.stderr;
+  if (stderr == null) stderr = '';
+  if (typeof stderr !== 'string') stderr = String(stderr);
+  const error = raw.error || raw.message || (!ok ? (stderr.trim() || `exit code ${code ?? 'unknown'}`) : '');
+  return { ok, code, stdout, stderr, error: String(error || ''), timedOut: Boolean(raw.timedOut) };
+}
+
+function parseJsonLoose(text) {
+  const value = String(text ?? '').trim();
+  if (!value) return null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    /* fall through to locating an embedded JSON value */
+  }
+  for (const [open, close] of [['[', ']'], ['{', '}']]) {
+    const start = value.indexOf(open);
+    const end = value.lastIndexOf(close);
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(value.slice(start, end + 1));
+      } catch {
+        /* keep trying */
+      }
+    }
+  }
+  return null;
+}
+
+function extractRows(value) {
+  if (Array.isArray(value)) return value;
+  if (!value || typeof value !== 'object') return [];
+  for (const key of ['items', 'papers', 'results', 'data', 'repos', 'entries']) {
+    if (Array.isArray(value[key])) return value[key];
+  }
+  return [];
+}
+
+async function readJsonFileIfExists(filePath) {
+  try {
+    const text = await fs.readFile(filePath, 'utf8');
+    return parseJsonLoose(text);
+  } catch {
+    return null;
+  }
+}
+
+function validateReportDate(date) {
+  if (!isCalendarDate(date)) throw new Error(`REPORT_DATE must be YYYY-MM-DD, got: ${date}`);
+}
+
+function skillPaths(root) {
+  return {
+    fetchNews: path.join(root, '.dsh', 'skills', 'news-aggregator-skill', 'scripts', 'fetch_news.py'),
+    fetchUserFeeds: path.join(root, '.dsh', 'skills', 'news-aggregator-skill', 'scripts', 'fetch_user_feeds.py'),
+    dailyPapers: path.join(root, '.dsh', 'skills', 'dailypaper-skills', 'skills', 'daily-papers', 'fetch_and_score.py'),
+    githubTrending: path.join(root, '.dsh', 'skills', 'dailypaper-skills', 'skills', 'github-trending', 'fetch_trending.py'),
+  };
+}
+
+function getRunPaths(root, date) {
+  const rawDir = path.join(root, 'raw', date);
+  const tmpDir = path.join(rawDir, 'tmp');
+  return {
+    rawDir,
+    tmpDir,
+    rawJsonPath: path.join(rawDir, 'raw.json'),
+    rawMdPath: path.join(rawDir, 'raw.md'),
+    opmlPath: path.join(tmpDir, 'main_sources.opml'),
+    papersOutput: path.join(tmpDir, 'papers.json'),
+    papersCandidates: path.join(tmpDir, 'paper-candidates.json'),
+    papersUsage: path.join(tmpDir, 'paper-usage.json'),
+    githubTrendingOutput: path.join(tmpDir, 'github-trending.json'),
+    skills: skillPaths(root),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* RSS parsing + OPML                                                          */
+/* -------------------------------------------------------------------------- */
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -350,280 +729,34 @@ export function parseFeed(xml) {
   });
 }
 
-function withinLookback(publishedAt, days) {
-  if (!publishedAt) return false;
-  const ageDays = (NOW.getTime() - new Date(publishedAt).getTime()) / 86_400_000;
-  return ageDays <= days && ageDays >= -1;
+function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
 }
 
-function makeItem(fields) {
-  return {
-    sourceId: fields.sourceId,
-    source: fields.source,
-    lang: fields.lang,
-    kind: fields.kind,
-    title: fields.title,
-    url: fields.url,
-    summary: fields.summary || '',
-    publishedAt: fields.publishedAt || null,
-    heat: fields.heat || '',
-    ...(fields.organization ? { organization: fields.organization } : {}),
-    ...(fields.discussionUrl ? { discussionUrl: fields.discussionUrl } : {}),
-    ...(fields.stars !== undefined ? { stars: fields.stars } : {}),
-    ...(fields.starsToday ? { starsToday: fields.starsToday } : {}),
-    ...(fields.language !== undefined ? { language: fields.language } : {}),
-    ...(fields.basis ? { basis: fields.basis } : {}),
-    ...(fields.pushedAt ? { pushedAt: fields.pushedAt } : {}),
-    ...(fields.topics ? { topics: fields.topics } : {}),
-  };
+export function buildOpml(feeds, options = {}) {
+  const title = options.title || 'AI News Daily Main Feeds';
+  const outlines = asArray(feeds)
+    .filter((feed) => feed && feed.url)
+    .map(
+      (feed) =>
+        `    <outline type="rss" text="${escapeXml(feed.name || feed.id || feed.url)}" title="${escapeXml(feed.name || feed.id || feed.url)}" xmlUrl="${escapeXml(feed.url)}"${feed.lang ? ` category="${escapeXml(feed.lang)}"` : ''}/>`,
+    )
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head>\n    <title>${escapeXml(title)}</title>\n  </head>\n  <body>\n${outlines}\n  </body>\n</opml>\n`;
 }
 
-async function collectFeed(feed) {
-  const xml = await fetchText(feed.url, { timeoutMs: 25000 });
-  let items = parseFeed(xml).filter(
-    (item) => item.title && item.url && withinLookback(item.publishedAt, feed.lookbackDays ?? 7),
-  );
-  if (feed.filter === 'ai') {
-    items = items.filter((item) => isAiRelated(`${item.title} ${item.summary} ${item.url}`));
-  }
-  items.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
-  return items.map((item) =>
-    makeItem({
-      sourceId: feed.id,
-      source: feed.name,
-      lang: feed.lang,
-      kind: feed.kind,
-      title: item.title,
-      url: item.url,
-      summary: item.summary,
-      publishedAt: item.publishedAt,
-      heat: item.bookmarkCount ? `${item.bookmarkCount} 用户收藏` : '',
-    }),
-  );
-}
-
-async function collectHackerNews() {
-  const limits = config.limits;
-  const since = Math.floor((NOW.getTime() - limits.hnHours * 3_600_000) / 1000);
-  const url = `https://hn.algolia.com/api/v1/search?tags=story&numericFilters=created_at_i%3E${since},points%3E${limits.hnMinPoints}&hitsPerPage=80`;
-  const data = JSON.parse(await fetchText(url, { timeoutMs: 25000 }));
-  const hits = asArray(data.hits)
-    .filter((hit) => hit?.title && isAiRelated(`${hit.title} ${hit.url || ''}`))
-    .sort((a, b) => (b.points || 0) - (a.points || 0));
-  return hits.map((hit) =>
-    makeItem({
-      sourceId: 'hacker-news',
-      source: 'Hacker News',
-      lang: 'en',
-      kind: 'forum',
-      title: cleanText(hit.title, 240),
-      url: hit.url || `https://news.ycombinator.com/item?id=${hit.objectID}`,
-      summary: '',
-      publishedAt: toIso(hit.created_at),
-      heat: `${hit.points ?? 0} 分 · ${hit.num_comments ?? 0} 评论`,
-      discussionUrl: `https://news.ycombinator.com/item?id=${hit.objectID}`,
-    }),
-  );
-}
-
-async function collectQiita() {
-  const url = 'https://qiita.com/api/v2/items?query=tag%3AAI&per_page=20';
-  const data = JSON.parse(await fetchText(url, { timeoutMs: 25000 }));
-  if (!Array.isArray(data)) throw new Error('Qiita API returned a non-array response');
-  return data
-    .filter((item) => item?.title && item?.url && withinLookback(toIso(item.created_at), 7))
-    .sort((a, b) => (b.likes_count || 0) - (a.likes_count || 0))
-    .map((item) =>
-      makeItem({
-        sourceId: 'qiita',
-        source: 'Qiita',
-        lang: 'ja',
-        kind: 'forum',
-        title: cleanText(item.title, 240),
-        url: item.url,
-        summary: cleanText(textOf(item.body), 500),
-        publishedAt: toIso(item.created_at),
-        heat: `${item.likes_count ?? 0} 赞 · ${item.stocks_count ?? 0} 收藏`,
-      }),
-    );
-}
-
-function parseGithubStars(text) {
-  const value = String(text || '').replace(/[^\d]/g, '');
-  return value ? Number.parseInt(value, 10) : 0;
-}
-
-async function collectGithubTrending() {
-  const html = await fetchText('https://github.com/trending?since=daily', { timeoutMs: 25000 });
-  const $ = cheerio.load(html);
-  const items = [];
-  $('article.Box-row').each((_, element) => {
-    const $row = $(element);
-    const fullName = ($row.find('h2 a').first().attr('href') || '').replace(/^\//, '').trim();
-    if (!fullName || !fullName.includes('/')) return;
-    const description = cleanText($row.find('p').first().html() || '', 400);
-    const topics = $row
-      .find('a[href^="/topics/"]')
-      .map((__, link) => $(link).text().trim())
-      .get()
-      .filter(Boolean);
-    if (!isAiRelated(`${fullName} ${description} ${topics.join(' ')}`)) return;
-    const stars = parseGithubStars($row.find('a[href$="/stargazers"]').first().text());
-    const starsToday = $row.find('span.d-inline-block.float-sm-right').first().text().replace(/\s+/g, ' ').trim();
-    const language = $row.find('[itemprop="programmingLanguage"]').first().text().trim();
-    items.push(
-      makeItem({
-        sourceId: 'github-trending',
-        source: 'GitHub Trending',
-        lang: 'en',
-        kind: 'github',
-        title: fullName,
-        url: `https://github.com/${fullName}`,
-        summary: description,
-        stars,
-        starsToday,
-        language: language || '',
-        basis: '今日 GitHub 趋势榜',
-        topics,
-      }),
-    );
-  });
-  return items;
-}
-
-async function collectGithubSearch() {
-  const limits = config.limits;
-  const since = addDays(REPORT_DATE, -(Math.max(1, limits.githubSearchDays) - 1));
-  const query = `topic:ai pushed:>=${since}`;
-  const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=stars&order=desc&per_page=${limits.githubSearch}`;
-  const token = process.env.GITHUB_TOKEN;
-  const headers = {
-    Accept: 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-  const data = JSON.parse(await fetchText(url, { timeoutMs: 25000, headers }));
-  if (!Array.isArray(data.items)) throw new Error(`GitHub search failed: ${data.message || 'no items array'}`);
-  return data.items.map((repo) =>
-    makeItem({
-      sourceId: 'github-search',
-      source: 'GitHub Search API',
-      lang: 'en',
-      kind: 'github',
-      title: repo.full_name,
-      url: repo.html_url,
-      summary: cleanText(repo.description || '', 400),
-      stars: repo.stargazers_count || 0,
-      language: repo.language || '',
-      basis: '近期活跃 AI 主题仓库（按星数）',
-      pushedAt: repo.pushed_at || null,
-      topics: asArray(repo.topics),
-    }),
-  );
-}
-
-async function collectHfPapers() {
-  const limits = config.limits;
-  const dates = Array.from({ length: limits.hfDates }, (_, index) => addDays(REPORT_DATE, -index));
-  const settled = await Promise.allSettled(
-    dates.map(async (date) => {
-      const data = JSON.parse(
-        await fetchText(`https://huggingface.co/api/daily_papers?date=${date}`, { timeoutMs: 25000 }),
-      );
-      if (!Array.isArray(data)) throw new Error('HF daily_papers returned a non-array response');
-      return data;
-    }),
-  );
-  const rows = settled.filter((result) => result.status === 'fulfilled').flatMap((result) => result.value);
-  if (rows.length === 0) {
-    const reason = settled.find((result) => result.status === 'rejected')?.reason;
-    throw new Error(`Hugging Face Daily Papers unavailable: ${reason?.message || 'empty response'}`);
-  }
-  const seen = new Set();
-  const papers = [];
-  for (const row of rows) {
-    const paper = row?.paper || {};
-    const id = String(paper.id || '').trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    papers.push({
-      id,
-      title: cleanText(row.title || paper.title || '', 260),
-      summary: cleanText(paper.ai_summary || paper.summary || row.summary || '', 900),
-      url: `https://huggingface.co/papers/${id}`,
-      publishedAt: toIso(row.publishedAt || paper.publishedAt),
-      upvotes: Number(row.upvotes ?? paper.upvotes ?? 0),
-      numComments: Number(row.numComments ?? paper.numComments ?? 0),
-      organization: paper.organization?.name || '',
-      sourceId: 'hf-papers',
-      source: 'Hugging Face Daily Papers',
-    });
-  }
-  return papers
-    .filter((paper) => paper.title)
-    .sort((a, b) => b.upvotes - a.upvotes)
-    .map((paper) =>
-      makeItem({
-        lang: 'en',
-        kind: 'paper',
-        sourceId: paper.sourceId,
-        source: paper.source,
-        title: paper.title,
-        url: paper.url,
-        summary: paper.summary,
-        publishedAt: paper.publishedAt,
-        heat: `${paper.upvotes} 赞 · ${paper.numComments} 评论`,
-        organization: paper.organization,
-      }),
-    );
-}
-
-function arxivIdFromUrl(value) {
-  const match = String(value || '').match(/\/abs\/([^/?#]+?)(?:v\d+)?$/);
-  return match ? match[1] : '';
-}
-
-async function collectArxiv() {
-  const limits = config.limits;
-  const query = 'cat:cs.AI OR cat:cs.CL OR cat:cs.LG OR cat:cs.CV';
-  const url = `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(query)}&sortBy=submittedDate&sortOrder=descending&max_results=${Math.max(limits.arxiv * 2, 24)}`;
-  const xml = await fetchText(url, { timeoutMs: 30000 });
-  const parsed = parser.parse(xml);
-  const entries = asArray(parsed?.feed?.entry);
-  if (entries.length === 0) throw new Error('arXiv API returned no entries');
-  const seen = new Set();
-  const papers = [];
-  for (const entry of entries) {
-    const rawId = textOf(entry.id);
-    const id = arxivIdFromUrl(rawId);
-    const title = cleanText(textOf(entry.title), 260);
-    if (!id || !title || seen.has(id)) continue;
-    seen.add(id);
-    papers.push(
-      makeItem({
-        lang: 'en',
-        kind: 'paper',
-        sourceId: 'arxiv',
-        source: 'arXiv',
-        title,
-        url: `https://arxiv.org/abs/${id}`,
-        summary: cleanText(textOf(entry.summary), 900),
-        publishedAt: toIso(entry.published ?? entry.updated),
-        heat: '',
-      }),
-    );
-  }
-  return papers;
-}
+/* -------------------------------------------------------------------------- */
+/* Hacker News article enrichment (legacy export + frontier enrichment)        */
+/* -------------------------------------------------------------------------- */
 
 const HN_EXCERPT_MAX_CHARS = 1200;
 const HN_EXCERPT_TIMEOUT_MS = 9000;
 const HN_EXCERPT_FETCH_MAX_BYTES = 2 * 1024 * 1024;
-const HN_EXCERPT_HEADERS = {
-  'User-Agent': UA,
-  Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-  'Accept-Language': 'en-US,en;q=0.9',
-};
 const UNFETCHABLE_ARTICLE_HOSTS = [
   'x.com',
   'twitter.com',
@@ -675,7 +808,7 @@ export async function enrichHackerNewsSummaries(items, options = {}) {
   const requestedLimit = Number(options.limit);
   const limit = Number.isFinite(requestedLimit) && requestedLimit >= 0
     ? Math.floor(requestedLimit)
-    : Math.max(0, Math.floor(Number(config.limits.hn) || 0));
+    : Math.max(0, Math.floor(Number(config.limits?.hn) || 0));
   const targets = (Array.isArray(items) ? items : [])
     .slice(0, limit)
     .filter((item) => item && typeof item === 'object' && !item.summary);
@@ -685,13 +818,14 @@ export async function enrichHackerNewsSummaries(items, options = {}) {
     targets.map(async (item) => {
       if (!isFetchableArticleUrl(item.url)) return;
       const html = await fetchText(item.url, {
-        timeoutMs: HN_EXCERPT_TIMEOUT_MS,
+        timeoutMs: options.timeoutMs || HN_EXCERPT_TIMEOUT_MS,
         attempts: 1,
-        headers: HN_EXCERPT_HEADERS,
-        maxBytes: HN_EXCERPT_FETCH_MAX_BYTES,
+        headers: ARTICLE_HEADERS,
+        maxBytes: options.maxBytes || HN_EXCERPT_FETCH_MAX_BYTES,
         htmlOnly: true,
+        fetchImpl: options.fetchImpl,
       });
-      const excerpt = extractReadableExcerpt(html, { maxChars: HN_EXCERPT_MAX_CHARS });
+      const excerpt = extractReadableExcerpt(html, { maxChars: options.maxChars || HN_EXCERPT_MAX_CHARS });
       if (excerpt) item.summary = excerpt;
     }),
   );
@@ -703,247 +837,1361 @@ export async function enrichHackerNewsSummaries(items, options = {}) {
   return items;
 }
 
-async function runTask(id, name, task) {
-  try {
-    const items = await task();
-    return { items, status: { sourceId: id, name, ok: true, count: items.length } };
-  } catch (error) {
-    return { items: [], status: { sourceId: id, name, ok: false, count: 0, error: String(error.message || error) } };
-  }
+/* -------------------------------------------------------------------------- */
+/* Candidate normalization                                                     */
+/* -------------------------------------------------------------------------- */
+
+function cclankSourceSpecs(configValue) {
+  const configured = Array.isArray(configValue?.cclankSources) ? configValue.cclankSources : [];
+  const base = configured.length > 0 ? configured : DEFAULT_CCLANK_SOURCES;
+  const defaults = new Map(DEFAULT_CCLANK_SOURCES.map((spec) => [spec.key || spec.id, spec]));
+  return base
+    .filter((spec) => spec && (spec.key || spec.id))
+    .map((spec) => {
+      const key = spec.key || spec.id;
+      const fallback = defaults.get(key) || {};
+      return {
+        ...fallback,
+        ...spec,
+        id: spec.id || spec.key || fallback.id || key,
+        key,
+        name: spec.name || fallback.name || key,
+        lang: spec.lang || fallback.lang || 'en',
+        kind: spec.kind || fallback.kind || 'news',
+        fetchLimit: Math.max(1, Math.floor(Number(spec.fetchLimit) || fallback.fetchLimit || 20)),
+        timeoutMs: Math.max(1000, Math.floor(Number(spec.timeoutMs) || fallback.timeoutMs || 75_000)),
+        keywords: asArray(spec.keywords ?? fallback.keywords).map(String).filter(Boolean),
+      };
+    });
 }
 
-async function main() {
-  // Load persistent history before any network request. A missing or corrupt
-  // state file is fatal so collection never silently falls back to empty history.
-  const STATE_PATH = resolveStatePath();
-  let seenState;
-  try {
-    seenState = await loadSeenState(STATE_PATH);
-  } catch (error) {
-    console.error(`[collect] fatal: ${error.message}`);
-    process.exit(1);
+export function normalizeCclankItem(raw, sourceConfig = {}, options = {}) {
+  if (!raw || typeof raw !== 'object') return null;
+  const spec = typeof sourceConfig === 'string'
+    ? cclankSourceSpecs({ cclankSources: DEFAULT_CCLANK_SOURCES }).find((s) => s.key === sourceConfig || s.id === sourceConfig) || { key: sourceConfig, id: sourceConfig, name: sourceConfig, lang: 'en' }
+    : sourceConfig;
+  const key = spec.key || spec.id || 'cclank';
+  const now = options.now instanceof Date ? options.now : new Date();
+  if (key === 'hackernews' && raw.smart_fill) return null;
+  const title = cleanText(raw.title || raw.story_title || '', 240);
+  const hnUrl = raw.hn_url || raw.hnUrl || (String(raw.url || '').includes('news.ycombinator.com/item') ? raw.url : '');
+  const url = String(raw.url || raw.link || hnUrl || '').trim();
+  if (!title || !/^https?:\/\//i.test(url)) return null;
+  const summaryRaw = raw.summary ?? raw.description ?? raw.content ?? raw.text ?? raw.excerpt ?? '';
+  const summary = cleanText(summaryRaw, 800);
+  const rawTime = raw.time ?? raw.publishedAt ?? raw.published_at ?? raw.date ?? raw.created_at ?? null;
+  const publishedAt = parseRelativeTime(rawTime, now);
+  const timeMs = publishedAt ? new Date(publishedAt).getTime() : now.getTime();
+  const heatRaw = raw.heat ?? raw.points ?? raw.reactions ?? raw.score ?? '';
+  const heat = typeof heatRaw === 'number' ? String(heatRaw) : String(heatRaw || '').trim();
+  const tags = Array.isArray(raw.tags)
+    ? raw.tags.map(String).filter(Boolean)
+    : typeof raw.tags === 'string' && raw.tags.trim()
+      ? raw.tags.split(',').map((tag) => tag.trim()).filter(Boolean)
+      : undefined;
+  return {
+    id: makeId(key, url, title),
+    sourceId: spec.id || key,
+    sourceName: spec.name || key,
+    lang: spec.lang || inferLang(`${title} ${summary}`),
+    kind: spec.kind || 'news',
+    title,
+    url,
+    summary,
+    publishedAt,
+    time: timeMs,
+    heat,
+    ...(hnUrl && key === 'hackernews' ? { discussionUrl: hnUrl } : {}),
+    ...(tags ? { tags } : {}),
+    contentStatus: summary ? 'summary_only' : 'pending',
+  };
+}
+
+function findRssFeed(raw, feeds) {
+  const source = String(raw?.source || raw?.sourceName || raw?.feedName || raw?.feed || '').trim();
+  const sourceId = String(raw?.sourceId || raw?.feedId || '').trim();
+  if (sourceId) {
+    const byId = feeds.find((feed) => feed.id === sourceId);
+    if (byId) return byId;
   }
-  const deduper = createDeduper({ seen: seenState.seen });
-
-  const feedTasks = config.feeds.map((feed) => runTask(feed.id, feed.name, () => collectFeed(feed)));
-  const hnTask = runTask('hacker-news', 'Hacker News', collectHackerNews);
-  const qiitaTask = runTask('qiita', 'Qiita', collectQiita);
-  const hfTask = runTask('hf-papers', 'Hugging Face Daily Papers', collectHfPapers);
-  const arxivTask = runTask('arxiv', 'arXiv', collectArxiv);
-
-  const githubTask = (async () => {
-    const [trend, search] = await Promise.allSettled([collectGithubTrending(), collectGithubSearch()]);
-    const statuses = [];
-    let trendItems = [];
-    let searchItems = [];
-    if (trend.status === 'fulfilled') {
-      trendItems = trend.value;
-      statuses.push({ sourceId: 'github-trending', name: 'GitHub Trending', ok: true, count: trendItems.length });
-    } else {
-      statuses.push({
-        sourceId: 'github-trending',
-        name: 'GitHub Trending',
-        ok: false,
-        count: 0,
-        error: String(trend.reason?.message || trend.reason),
-      });
+  if (source) {
+    const exact = feeds.find((feed) => feed.name === source || feed.id === source);
+    if (exact) return exact;
+    const lower = source.toLowerCase();
+    const loose = feeds.find(
+      (feed) => String(feed.name || '').toLowerCase() === lower || String(feed.name || '').toLowerCase().includes(lower) || lower.includes(String(feed.name || '').toLowerCase()),
+    );
+    if (loose) return loose;
+  }
+  const host = (() => {
+    try {
+      return new URL(String(raw?.url || '')).hostname.replace(/^www\./, '').toLowerCase();
+    } catch {
+      return '';
     }
-    if (search.status === 'fulfilled') {
-      searchItems = search.value;
-      statuses.push({ sourceId: 'github-search', name: 'GitHub Search API', ok: true, count: searchItems.length });
-    } else {
-      statuses.push({
-        sourceId: 'github-search',
-        name: 'GitHub Search API',
-        ok: false,
-        count: 0,
-        error: String(search.reason?.message || search.reason),
-      });
-    }
-
-    return { trendItems, searchItems, statuses };
   })();
+  if (host) {
+    const byHost = feeds.find((feed) => {
+      try {
+        const feedHost = new URL(feed.url).hostname.replace(/^www\./, '').toLowerCase();
+        return feedHost === host || feedHost.endsWith(`.${host}`) || host.endsWith(`.${feedHost}`);
+      } catch {
+        return false;
+      }
+    });
+    if (byHost) return byHost;
+  }
+  return null;
+}
 
-  const results = await Promise.all([...feedTasks, hnTask, qiitaTask, hfTask, arxivTask]);
-  const feedResults = results.slice(0, feedTasks.length);
-  const hn = results[feedTasks.length];
-  const qiita = results[feedTasks.length + 1];
-  const hf = results[feedTasks.length + 2];
-  const arxiv = results[feedTasks.length + 3];
-  const github = await githubTask;
-
-  // The shared selector applies one deduper in priority order
-  // (frontier -> GitHub -> papers) and only then source/category caps.
-  const selection = selectReportCandidates(
-    deduper,
-    {
-      feeds: feedResults.map((result, index) => ({
-        id: config.feeds[index].id,
-        items: result.items,
-        limit: config.feeds[index].limit,
-      })),
-      hackerNews: hn.items,
-      qiita: qiita.items,
-      githubTrending: github.trendItems,
-      githubSearch: github.searchItems,
-      hfPapers: hf.items,
-      arxiv: arxiv.items,
-    },
-    {
-      hackerNews: config.limits.hn,
-      qiita: config.limits.qiita,
-      githubTop: config.limits.githubTop,
-      hfPapers: config.limits.hfPapers,
-      arxiv: config.limits.arxiv,
-      paperCombined: PAPER_COMBINED_LIMIT,
-    },
-  );
-  const { frontier, githubTop, papers } = selection;
-
-  // Selected HN items keep their order and metadata; only their summary is
-  // filled from the linked article when readable text is available.
-  await enrichHackerNewsSummaries(selection.selections.hackerNews, { limit: config.limits.hn });
-
-  // Source status counts reflect the final items contributed by each source.
-  feedResults.forEach((result, index) => {
-    result.status.count = selection.selections.feeds[index].length;
-  });
-  hn.status.count = selection.selections.hackerNews.length;
-  qiita.status.count = selection.selections.qiita.length;
-  const [trendStatus, searchStatus] = github.statuses;
-  trendStatus.count = selection.selections.githubTrending.length;
-  searchStatus.count = selection.selections.githubSearch.length;
-  hf.status.count = selection.selections.hfPapers.length;
-  arxiv.status.count = selection.selections.arxiv.length;
-
-  const sources = [
-    ...feedResults.map((result) => result.status),
-    hn.status,
-    qiita.status,
-    ...github.statuses,
-    hf.status,
-    arxiv.status,
-  ];
-
-  const dedupeMeta = {
-    ...selection.stats,
-    seenKeys: Object.keys(seenState.seen).length,
+function normalizeRssItem(raw, feeds, options = {}) {
+  if (!raw || typeof raw !== 'object') return null;
+  const now = options.now instanceof Date ? options.now : new Date();
+  const reportDate = options.reportDate || reportDateIn(options.timezone || 'Asia/Shanghai', now);
+  const feed = findRssFeed(raw, feeds);
+  const title = cleanText(raw.title || '', 240);
+  const url = String(raw.url || raw.link || '').trim();
+  if (!title || !/^https?:\/\//i.test(url)) return null;
+  const summary = cleanText(raw.summary ?? raw.description ?? raw.content ?? '', 800);
+  const publishedRaw = raw.time ?? raw.publishedAt ?? raw.pubDate ?? raw.date ?? null;
+  const publishedAt = parseRelativeTime(publishedRaw, now);
+  const timeMs = publishedAt ? new Date(publishedAt).getTime() : now.getTime();
+  if (feed) {
+    const lookback = Number(feed.lookbackDays) > 0 ? Number(feed.lookbackDays) : (options.limits?.feedLookbackDefault ?? 7);
+    if (publishedAt && !withinLookback(publishedAt, lookback, reportDate)) return null;
+    if (feed.filter === 'ai' && !isAiRelated(`${title} ${summary} ${url}`)) return null;
+    return {
+      id: makeId(feed.id, url, title),
+      sourceId: feed.id,
+      sourceName: feed.name,
+      lang: feed.lang || inferLang(`${title} ${summary}`),
+      kind: feed.kind || 'media',
+      title,
+      url,
+      summary,
+      publishedAt,
+      time: timeMs,
+      heat: raw.heat != null ? String(raw.heat) : (raw.bookmarkCount ? `${raw.bookmarkCount} 用户收藏` : ''),
+      contentStatus: summary ? 'summary_only' : 'pending',
+    };
+  }
+  const sourceName = cleanText(raw.source || raw.sourceName || 'RSS', 80) || 'RSS';
+  const inferred = inferLang(`${title} ${summary}`);
+  return {
+    id: makeId(`rss-${inferred}`, url, title),
+    sourceId: raw.sourceId ? String(raw.sourceId) : `rss-${inferred}`,
+    sourceName,
+    lang: inferred,
+    kind: 'media',
+    title,
+    url,
+    summary,
+    publishedAt,
+    time: timeMs,
+    heat: raw.heat != null ? String(raw.heat) : '',
+    contentStatus: summary ? 'summary_only' : 'pending',
   };
+}
 
-  const rawDir = path.join(ROOT, 'raw', REPORT_DATE);
-  await fs.mkdir(rawDir, { recursive: true });
-  const raw = {
-    meta: {
-      reportDate: REPORT_DATE,
-      generatedAt: NOW.toISOString(),
-      timezone: config.timezone,
-      counts: {
-        frontier: frontier.length,
-        githubTop: githubTop.length,
-        papers: papers.length,
-      },
-      dedupe: dedupeMeta,
-    },
-    sources,
-    frontier,
-    githubTop20: githubTop,
-    papers,
+function normalizePaperRow(row, options = {}) {
+  if (!row || typeof row !== 'object') return null;
+  const now = options.now instanceof Date ? options.now : new Date();
+  const title = cleanText(row.title || row.name || '', 300);
+  let url = String(row.url || row.link || '').trim();
+  if (!url && row.pdf) url = String(row.pdf).replace('/pdf/', '/abs/').replace(/\.pdf$/i, '');
+  if (!url && row.id && /^\d{4}\.\d{4,5}(v\d+)?$/.test(String(row.id))) url = `https://arxiv.org/abs/${row.id}`;
+  if (!title || !/^https?:\/\//i.test(url)) return null;
+  const abstract = cleanText(row.abstract ?? row.summary ?? row.ai_summary ?? '', 4000);
+  const summary = truncateText(abstract, 2000);
+  const rawDate = row.date ?? row.publishedAt ?? row.published ?? row.updated ?? null;
+  let publishedAt = parseRelativeTime(rawDate, now);
+  if (publishedAt && /^\d{4}-\d{2}-\d{2}$/.test(String(rawDate).trim())) {
+    publishedAt = `${String(rawDate).trim()}T00:00:00.000Z`;
+  }
+  const timeMs = publishedAt ? new Date(publishedAt).getTime() : now.getTime();
+  const authors = (() => {
+    const value = row.authors ?? row.author ?? '';
+    if (Array.isArray(value)) {
+      return value
+        .map((entry) => (typeof entry === 'string' ? entry : entry?.name || entry?.author || ''))
+        .filter(Boolean)
+        .join(', ');
+    }
+    return cleanText(value, 500);
+  })();
+  const scoreRaw = Number(row.score ?? 0);
+  const score = Number.isFinite(scoreRaw) ? scoreRaw : 0;
+  const upvotesCandidate = row.hf_upvotes ?? row.upvotes ?? row.upvotes_count ?? null;
+  const upvotesNum = upvotesCandidate == null || upvotesCandidate === '' ? Number.NaN : Number(upvotesCandidate);
+  const upvotes = Number.isFinite(upvotesNum) ? upvotesNum : null;
+  const source = String(row.source || 'hf').trim() || 'hf';
+  const paperId = String(row.id || row.arxiv_id || '').trim();
+  const canonicalPaperId = paperId || (url.match(/\/(?:abs|papers)\/([^/?#]+)/)?.[1] || '').replace(/v\d+$/i, '');
+  const sourceName = /arxiv/i.test(source)
+    ? 'arXiv'
+    : /hf-daily/i.test(source)
+      ? 'Hugging Face Daily Papers'
+      : /hf-trending/i.test(source)
+        ? 'Hugging Face Trending Papers'
+        : `Hugging Face (${source})`;
+  const heat = upvotes != null ? `${upvotes} upvotes` : score ? `score ${score}` : '';
+  return {
+    id: makeId('paper', url, title),
+    sourceId: `paper-${source.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    sourceName,
+    lang: 'en',
+    kind: 'paper',
+    title,
+    url,
+    summary,
+    abstract,
+    authors,
+    publishedAt,
+    time: timeMs,
+    heat,
+    score,
+    upvotes: upvotes ?? 0,
+    hf_upvotes: upvotes,
+    canonicalPaperId,
+    paperDate: rawDate ? String(rawDate) : null,
+    category: row.category || row.primary_category || '',
+    pdf: row.pdf || row.pdfUrl || '',
+    source,
+    contentStatus: 'abstract',
   };
-  await fs.writeFile(path.join(rawDir, 'raw.json'), `${JSON.stringify(raw, null, 2)}\n`, 'utf8');
+}
 
-  function heatLabel(item) {
-    return item.heat || '无';
+/* -------------------------------------------------------------------------- */
+/* Pure selection helpers                                                      */
+/* -------------------------------------------------------------------------- */
+
+function paperPriorityCompare(a, b) {
+  const ua = a.hf_upvotes ?? -1;
+  const ub = b.hf_upvotes ?? -1;
+  if (ua !== ub) return ub - ua;
+  if (a.score !== b.score) return b.score - a.score;
+  if (a.time !== b.time) return b.time - a.time;
+  return String(a.id).localeCompare(String(b.id));
+}
+
+/**
+ * Filter papers against persistent seen hashes and in-pool duplicates, keeping
+ * the highest hf_upvotes/score first. URL/arXiv-id matching comes from dedupe's
+ * itemHashes; full normalized titles are additionally compared so short titles
+ * are deduped too.
+ */
+export function selectPaperCandidates(papers, options = {}) {
+  const seenMap = options.seen && typeof options.seen === 'object' && options.seen.seen && typeof options.seen.seen === 'object'
+    ? options.seen.seen
+    : options.seen || {};
+  const sorted = [...asArray(papers)].filter(Boolean).sort(paperPriorityCompare);
+  const seenKeys = new Set(Object.keys(seenMap));
+  const poolKeys = new Set();
+  const poolTitles = new Set();
+  const unseen = [];
+  for (const paper of sorted) {
+    const hashes = itemHashes(paper);
+    if (hashes.some((hash) => seenKeys.has(hash))) continue;
+    if (hashes.some((hash) => poolKeys.has(hash))) continue;
+    const title = normalizeTitle(paper.title);
+    if (title && poolTitles.has(title)) continue;
+    for (const hash of hashes) poolKeys.add(hash);
+    if (title) poolTitles.add(title);
+    unseen.push(paper);
+  }
+  return unseen;
+}
+
+/**
+ * Pick final frontier candidates with per-source caps, language floors and
+ * source-rotating round robin. `deduper` is shared with papers so any URL/title
+ * already accepted (or in seen history) is skipped and never consumes a slot.
+ */
+export function selectFrontierCandidates(items, options = {}) {
+  const deduper = options.deduper || createDeduper({ seen: {} });
+  const limits = { ...DEFAULT_LIMITS, ...(options.limits || {}) };
+  const limit = Number.isFinite(Number(options.limit))
+    ? Math.max(0, Math.floor(Number(options.limit)))
+    : limits.targetTotal;
+  if (limit <= 0) return [];
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const nowMs = now.getTime();
+  const perFeed = Math.max(1, Math.floor(Number(limits.frontierPerFeed) || 4));
+  const cclankCap = Math.max(perFeed, Math.floor(Number(limits.frontierCclankCap) || 12));
+  const hnCap = Math.max(1, Math.floor(Number(limits.frontierHnCap) || 10));
+  const qiitaCap = Math.max(1, Math.floor(Number(limits.frontierQiitaCap) || 5));
+  const cclankCommunityKeys = new Set(['devto', 'ai_newsletters']);
+  const floor = Math.max(0, Math.min(limit, Math.floor(Number(limits.frontierPerLangFloor ?? 4))));
+
+  const queued = [];
+  for (let index = 0; index < asArray(items).length; index += 1) {
+    const item = items[index];
+    if (!item || typeof item !== 'object') continue;
+    if (!item.title || !item.url || !/^https?:\/\//i.test(String(item.url))) continue;
+    const sourceKey = String(item.sourceId || item.sourceName || 'unknown');
+    const lang = langKey(item.lang);
+    queued.push({ item, index, lang, sourceKey, sourceName: String(item.sourceName || ''), quality: candidateQuality(item, nowMs) });
   }
 
-  function renderDigest() {
-    const lines = [];
-    lines.push(`# 已抓取材料｜${REPORT_DATE}`);
-    lines.push('');
-    lines.push(`采集时间（UTC）：${NOW.toISOString()}；报告时区：${config.timezone}。`);
-    lines.push(`历史去重：已跳过 ${dedupeMeta.filteredSeen} 条曾收录内容（同批重复 ${dedupeMeta.filteredSameRun} 条）。`);
-    lines.push('');
-    for (const lang of ['en', 'zh', 'ja', 'ko']) {
-      const items = frontier.filter((item) => item.lang === lang);
-      const label = { en: '英语', zh: '中文', ja: '日语', ko: '韩语' }[lang];
-      lines.push(`## ${label}前沿与社区候选（${items.length} 条）`);
-      lines.push('');
-      let n = 0;
-      for (const item of items) {
-        n += 1;
-        const id = `F${String(n).padStart(2, '0')}`;
-        lines.push(`### ${id}｜${item.title}`);
-        lines.push(`- 类型：${item.kind}｜来源：${item.source}｜语言：${item.lang}｜时间：${item.publishedAt || '未提供'}｜热度：${heatLabel(item)}`);
-        lines.push(`- 链接：${item.url}`);
-        if (item.discussionUrl) lines.push(`- 讨论页：${item.discussionUrl}`);
-        if (item.organization) lines.push(`- 机构：${item.organization}`);
-        lines.push(`- 摘要：${item.summary || '（材料没有提供摘要，只能依据标题与链接写作，不要补充未给出的细节）'}`);
-        lines.push('');
+  const queuesByLang = new Map();
+  for (const entry of queued) {
+    if (!queuesByLang.has(entry.lang)) queuesByLang.set(entry.lang, new Map());
+    const bySource = queuesByLang.get(entry.lang);
+    if (!bySource.has(entry.sourceKey)) bySource.set(entry.sourceKey, []);
+    bySource.get(entry.sourceKey).push(entry);
+  }
+  const queues = new Map();
+  for (const [lang, bySource] of queuesByLang.entries()) {
+    const list = [];
+    for (const [sourceKey, entries] of bySource.entries()) {
+      entries.sort((a, b) => b.quality - a.quality || b.index - a.index || (a.item.time > b.item.time ? -1 : 1));
+      list.push({ key: sourceKey, name: entries[0].sourceName, items: entries, pos: 0 });
+    }
+    list.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    queues.set(lang, list);
+  }
+
+  const selected = [];
+  const selectedBySource = new Map();
+  const selectedByLang = new Map();
+  const capFor = (queue) => {
+    const key = queue.key.toLowerCase();
+    const name = queue.name.toLowerCase();
+    if (key === 'hackernews' || key === 'hacker-news' || key === 'hn' || key === 'hacker news') return hnCap;
+    if (key.includes('qiita') || name.includes('qiita')) return qiitaCap;
+    // Dev.to and AI Newsletters are large non-RSS cclank pools, not OPML feeds.
+    // Keep them bounded per source but allow more than an RSS feed's 4 so a
+    // day with thin RSS output can still reach the frontier target. OPML feeds
+    // (including devto-ai etc.), HN and Qiita caps are unchanged.
+    if (cclankCommunityKeys.has(key)) return cclankCap;
+    return perFeed;
+  };
+  const isRejected = (item) => {
+    const status = deduper.inspect(item).status;
+    return status === 'seen' || status === 'same-run';
+  };
+
+  const pickOne = (lang) => {
+    const list = queues.get(lang) || [];
+    for (;;) {
+      const available = [];
+      for (const queue of list) {
+        const used = selectedBySource.get(queue.key) || 0;
+        if (used >= capFor(queue)) continue;
+        while (queue.pos < queue.items.length && isRejected(queue.items[queue.pos].item)) queue.pos += 1;
+        if (queue.pos >= queue.items.length) continue;
+        available.push(queue);
+      }
+      if (available.length === 0) return null;
+      available.sort((a, b) => {
+        const usedA = selectedBySource.get(a.key) || 0;
+        const usedB = selectedBySource.get(b.key) || 0;
+        if (usedA !== usedB) return usedA - usedB;
+        const entryA = a.items[a.pos];
+        const entryB = b.items[b.pos];
+        if (entryA.quality !== entryB.quality) return entryB.quality - entryA.quality;
+        if (entryA.index !== entryB.index) return entryA.index - entryB.index;
+        return a.key < b.key ? -1 : 1;
+      });
+      const queue = available[0];
+      const entry = queue.items[queue.pos];
+      queue.pos += 1;
+      const result = deduper.accept(entry.item);
+      if (!result.accepted) continue;
+      selectedBySource.set(queue.key, (selectedBySource.get(queue.key) || 0) + 1);
+      selectedByLang.set(lang, (selectedByLang.get(lang) || 0) + 1);
+      selected.push(entry.item);
+      return entry.item;
+    }
+  };
+
+  // 1. Language floors: try to guarantee en/zh/ja/ko presence before filling.
+  for (const lang of LANG_PRIORITY) {
+    if (!queues.has(lang)) continue;
+    while (selected.length < limit && (selectedByLang.get(lang) || 0) < floor) {
+      if (!pickOne(lang)) break;
+    }
+  }
+
+  // 2. Fill remaining slots by round-robin across languages (least selected
+  //    first), rotating sources inside each language by current usage.
+  const allLangs = [...queues.keys()];
+  const langOrder = (lang) => {
+    const pos = LANG_PRIORITY.indexOf(lang);
+    return pos >= 0 ? pos : LANG_PRIORITY.length;
+  };
+  while (selected.length < limit) {
+    const order = allLangs
+      .slice()
+      .sort((a, b) => (selectedByLang.get(a) || 0) - (selectedByLang.get(b) || 0) || langOrder(a) - langOrder(b));
+    let progressed = false;
+    for (const lang of order) {
+      if (selected.length >= limit) break;
+      if (pickOne(lang)) progressed = true;
+    }
+    if (!progressed) break;
+  }
+  return selected;
+}
+
+/**
+ * Build the github-ai-top20 bundle. Returns null when there are no items so
+ * callers can emit `githubTop20: []` without creating a bundle-level key.
+ */
+export function buildGithubBundle(items, options = {}) {
+  const list = asArray(items).filter(Boolean);
+  if (list.length === 0) return null;
+  const removed = options.maxItems ? Math.max(0, Math.floor(options.maxItems)) : 20;
+  const bounded = list.slice(0, removed);
+  const normalized = bounded.map((item, index) => ({
+    id: item.id || makeId('github', item.url, item.fullName || item.title || ''),
+    rank: index + 1,
+    fullName: item.fullName || item.title || '',
+    title: item.fullName || item.title || '',
+    url: item.url,
+    stars: Number.isFinite(Number(item.stars)) ? Number(item.stars) : 0,
+    starsToday: item.starsToday == null ? null : Number(item.starsToday),
+    language: item.language ?? null,
+    basis: item.basis || 'trending-daily',
+    summary: String(item.summary || '').trim() || `${item.fullName || item.title || 'GitHub 项目'}（${item.url}）`,
+  }));
+  const trendingCount = normalized.filter((item) => String(item.basis).startsWith('trending')).length;
+  const searchCount = normalized.length - trendingCount;
+  return {
+    id: 'github-ai-top20',
+    type: 'github-top20',
+    title: `GitHub 当日 AI 项目 Top ${normalized.length}`,
+    url: 'https://github.com/trending',
+    summary: `GitHub 当日 AI 热门项目共 ${normalized.length} 个：今日趋势榜 ${trendingCount} 个，Search API 补齐 ${searchCount} 个（已读项目不重复展示）。`,
+    items: normalized,
+  };
+}
+
+/**
+ * Enrich only the final selected frontier items. Items whose existing summary
+ * is short (roughly < 300 chars, or visibly truncated) get Readability body
+ * extraction; failures and unfetchable URLs keep the original summary and are
+ * marked contentStatus: 'summary_only'. Every candidate ends up with a
+ * non-empty factual summary.
+ */
+export async function enrichFrontierContent(items, options = {}) {
+  const limits = { ...DEFAULT_LIMITS, ...(options.limits || {}) };
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return list;
+  const logger = options.logger || console;
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const now = options.now instanceof Date ? options.now : new Date();
+  const concurrency = Math.min(6, Math.max(1, Math.floor(Number(limits.readabilityConcurrency) || 6)));
+  const minSummary = Math.max(0, Number(limits.readabilityMinSummary) || 300);
+  const maxBytes = Math.max(1024, Number(limits.readabilityMaxBytes) || 2 * 1024 * 1024);
+  const timeoutMs = Math.max(1000, Number(limits.readabilityTimeoutMs) || 10_000);
+  const maxCharsDefault = Math.max(500, Number(limits.readabilityMaxChars) || 6000);
+  const hnChars = Math.max(200, Number(limits.hnExcerptMaxChars) || 1200);
+  const fallbackSummary = (item) => {
+    const title = String(item.title || '').trim();
+    const sourceName = String(item.sourceName || '来源').trim();
+    if (item.sourceId === 'hackernews') {
+      const points = item.heat ? `（${item.heat}）` : '';
+      return `Hacker News 热门讨论：${title}${points}。原文正文暂不可抓取，摘要来自标题与热度信息。`;
+    }
+    if (title) return `${sourceName}：${title}。正文暂不可抓取，摘要来自来源标题与元信息。`;
+    return `${sourceName} 条目（正文暂不可抓取）`;
+  };
+  const needsFullText = (item) => {
+    const summary = String(item.summary || '').trim();
+    if (!summary) return true;
+    if (item.sourceId === 'hackernews' && summary.length < Math.max(minSummary, hnChars)) return true;
+    if (summary.length < minSummary) return true;
+    if (summary.length <= minSummary + 40 && /(?:\.\.\.|…)\s*$/.test(summary)) return true;
+    return false;
+  };
+
+  let cursor = 0;
+  const worker = async () => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= list.length) return;
+      const item = list[index];
+      item.contentStatus = 'summary_only';
+      if (!needsFullText(item)) {
+        if (!String(item.summary || '').trim()) item.summary = fallbackSummary(item);
+        continue;
+      }
+      if (!isFetchableArticleUrl(item.url)) {
+        if (!String(item.summary || '').trim()) item.summary = fallbackSummary(item);
+        continue;
+      }
+      try {
+        const maxChars = item.sourceId === 'hackernews' ? hnChars : maxCharsDefault;
+        const html = await fetchText(item.url, {
+          timeoutMs,
+          attempts: 1,
+          headers: ARTICLE_HEADERS,
+          maxBytes,
+          htmlOnly: true,
+          fetchImpl,
+        });
+        const extracted = extractArticleContent(html, { maxChars }) || extractReadableExcerpt(html, { maxChars });
+        const existing = String(item.summary || '').trim();
+        if (extracted && (!existing || extracted.length > existing.length)) {
+          item.summary = extracted;
+          item.contentStatus = 'full';
+        }
+      } catch (error) {
+        logger.warn?.(`[collect] readability fallback for ${item.url}: ${String(error?.message || error)}`);
+      }
+      if (!String(item.summary || '').trim()) item.summary = fallbackSummary(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, () => worker()));
+  return list;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Source orchestration                                                        */
+/* -------------------------------------------------------------------------- */
+
+function makeSourceStatus(id, name, lang, status, count, extra = {}) {
+  return {
+    id,
+    name,
+    lang,
+    status,
+    count,
+    ...(extra.error ? { error: String(extra.error) } : {}),
+    ...(extra.fallback !== undefined ? { fallback: Boolean(extra.fallback) } : {}),
+  };
+}
+
+function commandInvoker(ctx) {
+  return async (spec) => {
+    try {
+      const result = ctx.runCommand ? await ctx.runCommand(spec) : await runProcess(spec.command, spec.args, spec);
+      return normalizeCommandResult(result);
+    } catch (error) {
+      return { ok: false, code: null, stdout: '', stderr: '', error: String(error?.message || error), timedOut: false };
+    }
+  };
+}
+
+async function fetchHackerNewsFallback(ctx, spec) {
+  const limits = ctx.limits;
+  const hours = Number(limits.hnHours) > 0 ? Number(limits.hnHours) : 48;
+  const minPoints = Number.isFinite(Number(limits.hnMinPoints)) ? Number(limits.hnMinPoints) : 30;
+  const since = Math.floor((ctx.now.getTime() - hours * 3_600_000) / 1000);
+  const url = `https://hn.algolia.com/api/v1/search?tags=story&numericFilters=created_at_i%3E${since},points%3E${minPoints}&hitsPerPage=60`;
+  const data = JSON.parse(await fetchText(url, { timeoutMs: 20_000, attempts: 1, fetchImpl: ctx.fetchImpl }));
+  const hits = asArray(data.hits)
+    .map((hit) => {
+      const title = cleanText(hit.title || hit.story_title || '', 240);
+      if (!title || !isAiRelated(title)) return null;
+      const hnUrl = `https://news.ycombinator.com/item?id=${hit.objectID ?? hit.objectId ?? ''}`;
+      return {
+        source: 'Hacker News',
+        title,
+        url: hit.url || hit.story_url || hnUrl,
+        hn_url: hnUrl,
+        heat: `${hit.points ?? 0} points`,
+        time: hit.created_at || (hit.created_at_i ? new Date(hit.created_at_i * 1000).toISOString() : ''),
+      };
+    })
+    .filter(Boolean);
+  return hits.slice(0, spec.fetchLimit);
+}
+
+async function fetchDevtoFallback(ctx, spec) {
+  const data = JSON.parse(await fetchText('https://dev.to/api/articles?top=1&per_page=30', { timeoutMs: 20_000, attempts: 1, fetchImpl: ctx.fetchImpl }));
+  return asArray(data)
+    .filter((row) => row && row.title && row.url && (isAiRelated(`${row.title} ${row.description || ''} ${asArray(row.tag_list).join(' ')}`) || spec.keywords?.some((word) => `${row.title} ${row.description || ''}`.toLowerCase().includes(word.toLowerCase()))))
+    .map((row) => ({
+      source: 'Dev.to',
+      title: row.title,
+      url: row.url,
+      summary: row.description || '',
+      heat: row.positive_reactions_count ?? row.public_reactions_count ?? 0,
+      time: row.published_at || row.created_at || '',
+      tags: row.tag_list || [],
+    }))
+    .slice(0, spec.fetchLimit);
+}
+
+async function fetchLobstersFallback(ctx, spec) {
+  const data = JSON.parse(await fetchText('https://lobste.rs/hottest.json', { timeoutMs: 20_000, attempts: 1, fetchImpl: ctx.fetchImpl }));
+  return asArray(data)
+    .filter((row) => row && row.title && row.url && (isAiRelated(`${row.title} ${row.description || ''} ${asArray(row.tags).join(' ')}`) || spec.keywords?.some((word) => `${row.title} ${row.description || ''}`.toLowerCase().includes(word.toLowerCase()))))
+    .map((row) => ({
+      source: 'Lobsters',
+      title: row.title,
+      url: row.url,
+      summary: row.description || '',
+      heat: row.score ?? row.points ?? 0,
+      time: row.created_at || '',
+      tags: row.tags || [],
+    }))
+    .slice(0, spec.fetchLimit);
+}
+
+async function collectCclankSources(ctx) {
+  const specs = cclankSourceSpecs(ctx.config);
+  const invoke = commandInvoker(ctx);
+  const results = await Promise.all(
+    specs.map(async (spec) => {
+      const args = [
+        ctx.paths.skills.fetchNews,
+        '--source',
+        spec.key,
+        '--limit',
+        String(spec.fetchLimit),
+        '--no-save',
+      ];
+      if (spec.key === 'hackernews' && spec.keywords.length > 0) args.push('--keyword', spec.keywords.join(','));
+      const commandSpec = {
+        command: ctx.python,
+        args,
+        cwd: ctx.root,
+        env: ctx.env,
+        timeoutMs: Math.min(90_000, Math.max(60_000, spec.timeoutMs || ctx.limits.cclankTimeoutMs || 75_000)),
+      };
+      const evaluate = (result) => {
+        if (!result.ok) {
+          return { parsed: null, rows: [], error: result.error || `exit code ${result.code}` };
+        }
+        const parsed = parseJsonLoose(result.stdout);
+        if (parsed == null) {
+          return { parsed: null, rows: [], error: `invalid JSON output: ${String(result.stdout || '').slice(0, 160)}` };
+        }
+        return { parsed, rows: extractRows(parsed), error: '' };
+      };
+      const fallbackKeys = ['hackernews', 'devto', 'lobsters'];
+      let cmdResult = await invoke(commandSpec);
+      let outcome = evaluate(cmdResult);
+      const stderrText = String(cmdResult.stderr || '').trim();
+      const emptyFailure = outcome.rows.length === 0 && (stderrText !== '' || fallbackKeys.includes(spec.key));
+      const shouldRetry = !cmdResult.ok || outcome.error !== '' || emptyFailure;
+      if (shouldRetry) {
+        await sleep(300);
+        const retryResult = await invoke(commandSpec);
+        const retryOutcome = evaluate(retryResult);
+        const primaryBad = Boolean(outcome.error) || emptyFailure;
+        if (!retryOutcome.error && (!primaryBad || retryOutcome.rows.length >= outcome.rows.length)) {
+          cmdResult = retryResult;
+          outcome = retryOutcome;
+        } else if (primaryBad && retryOutcome.error) {
+          // Keep the primary error but record that the retry also failed.
+          outcome = { ...outcome, error: `${outcome.error || stderrText || 'empty output'}; retry failed: ${retryOutcome.error}` };
+        } else if (primaryBad) {
+          cmdResult = retryResult;
+          outcome = retryOutcome;
+        }
+      }
+      let items = [];
+      let status = 'ok';
+      let error = '';
+      if (outcome.error) {
+        status = 'error';
+        error = outcome.error;
+      } else if (outcome.rows.length === 0 && (stderrText !== '' || fallbackKeys.includes(spec.key))) {
+        status = 'error';
+        error = stderrText ? stderrText.slice(-300) : 'empty output';
+      } else {
+        for (const raw of outcome.rows) {
+          const item = normalizeCclankItem(raw, spec, { now: ctx.now });
+          if (item) items.push(item);
+        }
+      }
+      if (status === 'error' && fallbackKeys.includes(spec.key)) {
+        try {
+          const fallbackRows = spec.key === 'hackernews'
+            ? await fetchHackerNewsFallback(ctx, spec)
+            : spec.key === 'devto'
+              ? await fetchDevtoFallback(ctx, spec)
+              : await fetchLobstersFallback(ctx, spec);
+          const fallbackItems = fallbackRows.map((raw) => normalizeCclankItem(raw, spec, { now: ctx.now })).filter(Boolean);
+          if (fallbackItems.length > 0) {
+            items = fallbackItems;
+            status = 'fallback';
+          }
+        } catch (fallbackError) {
+          error = `${error}; fallback failed: ${fallbackError.message || fallbackError}`;
+        }
+      }
+      if (items.length > spec.fetchLimit) items = items.slice(0, spec.fetchLimit);
+      return {
+        items,
+        status: makeSourceStatus(spec.id, spec.name, spec.lang, status, items.length, { ...(error ? { error } : {}), ...(status === 'fallback' ? { fallback: true } : {}) }),
+      };
+    }),
+  );
+  return {
+    items: results.flatMap((result) => result.items),
+    statuses: results.map((result) => result.status),
+  };
+}
+
+async function fetchRssFeeds(ctx, feeds) {
+  const settled = await Promise.allSettled(
+    feeds.map(async (feed) => {
+      const xml = await fetchText(feed.url, { timeoutMs: 20_000, attempts: 1, fetchImpl: ctx.fetchImpl });
+      const parsed = parseFeed(xml);
+      const limit = Math.max(1, Number(feed.limit) || ctx.limits.feedPerFetchLimit || 3);
+      const items = [];
+      for (const raw of parsed) {
+        const item = normalizeRssItem(
+          { ...raw, source: feed.name, sourceId: feed.id },
+          feeds,
+          { now: ctx.now, reportDate: ctx.reportDate, limits: ctx.limits },
+        );
+        if (item) items.push(item);
+        if (items.length >= limit) break;
+      }
+      return items;
+    }),
+  );
+  const items = [];
+  const errors = [];
+  for (const result of settled) {
+    if (result.status === 'fulfilled') items.push(...result.value);
+    else errors.push(result.reason?.message || String(result.reason));
+  }
+  return { items, errors };
+}
+
+async function fetchRssFallback(ctx) {
+  return fetchRssFeeds(ctx, asArray(ctx.config.feeds).filter((feed) => feed && feed.url));
+}
+
+async function collectMainFeeds(ctx) {
+  const feeds = asArray(ctx.config.feeds).filter((feed) => feed && feed.url);
+  const invoke = commandInvoker(ctx);
+  await fs.mkdir(ctx.paths.tmpDir, { recursive: true });
+  const opml = buildOpml(feeds);
+  await fs.writeFile(ctx.paths.opmlPath, opml, 'utf8');
+  const args = [
+    ctx.paths.skills.fetchUserFeeds,
+    '--opml',
+    ctx.paths.opmlPath,
+    '--per-feed',
+    String(ctx.limits.feedPerFetchLimit || 3),
+    '--limit',
+    String(ctx.limits.feedTotalLimit || 160),
+  ];
+  const opmlSpec = {
+    command: ctx.python,
+    args,
+    cwd: ctx.root,
+    env: ctx.env,
+    timeoutMs: Math.max(30_000, Number(ctx.limits.rssTimeoutMs) || 60_000),
+  };
+  let cmdResult = await invoke(opmlSpec);
+  let items = [];
+  let status = 'ok';
+  let error = '';
+  const appendRows = (result) => {
+    const parsed = parseJsonLoose(result.stdout);
+    if (parsed == null) return false;
+    const seenUrls = new Set(items.map((item) => item.url));
+    for (const raw of extractRows(parsed)) {
+      const item = normalizeRssItem(raw, feeds, { now: ctx.now, reportDate: ctx.reportDate, limits: ctx.limits });
+      if (item && !seenUrls.has(item.url)) {
+        seenUrls.add(item.url);
+        items.push(item);
       }
     }
-
-    lines.push(`## GitHub AI 项目 Top ${githubTop.length}（请全部写入日报，顺序与字段以此为准）`);
-    lines.push('');
-    for (const repo of githubTop) {
-      const id = `G${String(repo.rank).padStart(2, '0')}`;
-      lines.push(`### ${id}｜${repo.title}`);
-      lines.push(`- 链接：${repo.url}`);
-      lines.push(`- Stars：${repo.stars ?? 0}｜语言：${repo.language || '未标注'}｜榜单依据：${repo.basis}`);
-      if (repo.starsToday) lines.push(`- 今日新增：${repo.starsToday}`);
-      if (repo.pushedAt) lines.push(`- 最近推送：${repo.pushedAt}`);
-      if (repo.topics?.length) lines.push(`- 主题：${repo.topics.slice(0, 8).join(', ')}`);
-      lines.push(`- 描述：${repo.summary || '（未提供描述）'}`);
-      lines.push('');
+    return true;
+  };
+  if (cmdResult.ok) {
+    if (!appendRows(cmdResult)) {
+      status = 'error';
+      error = `invalid JSON output: ${cmdResult.stdout.slice(0, 160)}`;
     }
-
-    lines.push(`## 论文候选（${papers.length} 篇，请选 8–10 篇去重后写入）`);
-    lines.push('');
-    let pIndex = 0;
-    for (const paper of papers) {
-      pIndex += 1;
-      const id = `P${String(pIndex).padStart(2, '0')}`;
-      lines.push(`### ${id}｜${paper.title}`);
-      lines.push(`- 来源：${paper.source}｜日期：${paper.publishedAt || '未提供'}｜热度：${heatLabel(paper)}`);
-      lines.push(`- 链接：${paper.url}`);
-      lines.push(`- 摘要：${paper.summary || '（未提供摘要）'}`);
-      lines.push('');
-    }
-
-    lines.push('## 来源抓取状态');
-    lines.push('');
-    for (const status of sources) {
-      lines.push(`- ${status.name}（${status.sourceId}）：${status.ok ? `成功，${status.count} 条` : `失败，${status.error}`}`);
-    }
-    lines.push('');
-    return lines.join('\n');
+  } else {
+    status = 'error';
+    error = cmdResult.error || `exit code ${cmdResult.code}`;
   }
+  // The OPML fetcher exits 0 even when several feeds time out; retry it once
+  // and merge whatever new rows the second pass returns. This keeps the main
+  // RSS pool stable across transient feed failures without raising per-feed
+  // caps.
+  if (status === 'ok' && feeds.length > 0) {
+    const returnedIds = new Set(items.map((item) => item.sourceId));
+    if (returnedIds.size < feeds.length) {
+      await sleep(500);
+      const retryResult = await invoke(opmlSpec);
+      if (retryResult.ok) appendRows(retryResult);
+      else if (!error) error = `OPML retry failed: ${retryResult.error || `exit code ${retryResult.code}`}`;
+    }
+  }
+  if (status === 'ok' && feeds.length > 0) {
+    // cclank's OPML fetcher sometimes silently drops feeds after transient
+    // network errors but still exits 0. Fill feeds that returned no rows with
+    // a direct RSS fetch (still limited to per-feed 3), so one flaky feed does
+    // not shrink the whole frontier.
+    const returnedIds = new Set(items.map((item) => item.sourceId));
+    const missingFeeds = feeds.filter((feed) => !returnedIds.has(feed.id));
+    if (missingFeeds.length > 0 && missingFeeds.length < feeds.length) {
+      try {
+        const supplement = await fetchRssFeeds(ctx, missingFeeds);
+        if (supplement.items.length > 0) {
+          items.push(...supplement.items);
+          status = 'fallback';
+          error = `OPML+retry returned ${feeds.length - missingFeeds.length}/${feeds.length} feeds; direct RSS supplemented ${supplement.items.length} items from ${missingFeeds.length - supplement.errors.length} feeds`;
+        }
+      } catch (supplementError) {
+        error = `supplement failed: ${supplementError.message || supplementError}`;
+      }
+    }
+  }
+  if (status === 'error') {
+    try {
+      const fallback = await fetchRssFallback(ctx);
+      if (fallback.items.length > 0) {
+        items = fallback.items;
+        status = 'fallback';
+        if (fallback.errors.length > 0) error = `${error}; partial fallback feed failures: ${fallback.errors.slice(0, 2).join('; ')}`;
+      } else if (fallback.errors.length > 0) {
+        error = `${error}; fallback failed: ${fallback.errors.slice(0, 2).join('; ')}`;
+      }
+    } catch (fallbackError) {
+      error = `${error}; fallback failed: ${fallbackError.message || fallbackError}`;
+    }
+  }
+  return {
+    items,
+    status: makeSourceStatus('main-feeds', 'RSS 主源池 (OPML)', 'multi', status, items.length, { ...(error ? { error } : {}), ...(status === 'fallback' ? { fallback: true } : {}) }),
+  };
+}
 
-  const digest = renderDigest();
-  await fs.writeFile(path.join(rawDir, 'digest.md'), digest, 'utf8');
-
-  const failed = sources.filter((status) => !status.ok);
-  console.log(
-    `[collect] ${REPORT_DATE}: frontier=${frontier.length}, githubTop20=${githubTop.length}, papers=${papers.length}, digestChars=${digest.length}, filteredSeen=${dedupeMeta.filteredSeen}, filteredSameRun=${dedupeMeta.filteredSameRun}, failedSources=${failed.map((s) => s.sourceId).join(',') || 'none'}`,
+async function fetchHfFallback(ctx) {
+  const limits = ctx.limits;
+  const dates = Array.from({ length: Math.max(1, Number(limits.hfDates) || 3) }, (_, index) => addDays(ctx.reportDate, -index));
+  const settled = await Promise.allSettled(
+    dates.map(async (date) => {
+      const data = JSON.parse(await fetchText(`https://huggingface.co/api/daily_papers?date=${date}`, { timeoutMs: 20_000, attempts: 1, fetchImpl: ctx.fetchImpl }));
+      if (!Array.isArray(data)) throw new Error('HF daily_papers returned a non-array response');
+      return data;
+    }),
   );
-  for (const status of failed) console.log(`[collect] source failed: ${status.sourceId}: ${status.error}`);
-
-  const fatal = [];
-  if (frontier.length < 10) fatal.push(`frontier candidates too few (${frontier.length})`);
-  if (githubTop.length === 0) fatal.push('no GitHub projects');
-  if (papers.length === 0) fatal.push('no papers');
-  if (frontier.length + githubTop.length + papers.length < 20) fatal.push('total candidates too few');
-  if (fatal.length) {
-    console.error(`[collect] fatal: ${fatal.join('; ')}`);
-    process.exitCode = 1;
+  const rows = [];
+  for (const result of settled) {
+    if (result.status !== 'fulfilled') continue;
+    for (const row of result.value) {
+      const paper = row?.paper || {};
+      const id = String(paper.id || row?.id || '').trim();
+      if (!id) continue;
+      const authors = asArray(paper.authors).map((author) => author?.name || author).filter(Boolean);
+      rows.push({
+        title: row?.title || paper.title || '',
+        abstract: paper.ai_summary || paper.summary || row?.summary || '',
+        url: `https://huggingface.co/papers/${id}`,
+        pdf: paper.pdf || '',
+        authors,
+        date: row?.publishedAt || paper.publishedAt || paper.date || '',
+        source: 'hf-daily',
+        score: 0,
+        hf_upvotes: row?.upvotes ?? paper.upvotes ?? null,
+        category: paper.organization?.name || '',
+      });
+    }
   }
+  if (rows.length === 0) {
+    const reason = settled.find((result) => result.status === 'rejected')?.reason;
+    throw new Error(`HF fallback unavailable: ${reason?.message || 'empty response'}`);
+  }
+  return rows;
+}
+
+async function fetchArxivFallback(ctx) {
+  const limits = ctx.limits;
+  const query = 'cat:cs.AI OR cat:cs.CL OR cat:cs.LG OR cat:cs.CV';
+  const maxResults = Math.max(Number(limits.papersFallbackTarget) || 60, 30);
+  const url = `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(query)}&sortBy=submittedDate&sortOrder=descending&max_results=${maxResults}`;
+  const xml = await fetchText(url, { timeoutMs: 25_000, attempts: 1, fetchImpl: ctx.fetchImpl });
+  const doc = parser.parse(xml);
+  const entries = asArray(doc?.feed?.entry);
+  if (entries.length === 0) throw new Error('arXiv fallback returned no entries');
+  return entries.map((entry) => {
+    const rawId = textOf(entry.id);
+    const id = rawId.match(/\/abs\/([^/?#]+?)(?:v\d+)?$/)?.[1] || rawId.split('/').pop() || '';
+    const authors = asArray(entry.author).map((author) => textOf(author?.name ?? author)).filter(Boolean);
+    return {
+      title: textOf(entry.title),
+      abstract: textOf(entry.summary),
+      url: id ? `https://arxiv.org/abs/${id}` : rawId,
+      pdf: id ? `https://arxiv.org/pdf/${id}` : '',
+      authors,
+      date: textOf(entry.published ?? entry.updated),
+      source: 'arxiv',
+      score: 0,
+      hf_upvotes: null,
+      category: textOf(entry.primary_category?.['@_term'] ?? entry.category?.['@_term'] ?? ''),
+    };
+  });
+}
+
+async function collectPapers(ctx) {
+  const limits = ctx.limits;
+  const invoke = commandInvoker(ctx);
+  const papersEnv = {
+    ...ctx.env,
+    DAILYPAPER_CONFIG: path.join(ctx.root, 'config', 'dailypaper.json'),
+    DAILYPAPER_TEMP_DIR: ctx.paths.tmpDir,
+  };
+  const args = [
+    ctx.paths.skills.dailyPapers,
+    '--date',
+    ctx.reportDate,
+    '--days',
+    String(limits.paperDays || 3),
+    '--ranker',
+    'keyword',
+    '--output',
+    ctx.paths.papersOutput,
+    '--candidates-output',
+    ctx.paths.papersCandidates,
+    '--usage-output',
+    ctx.paths.papersUsage,
+  ];
+  const cmdResult = await invoke({
+    command: ctx.python,
+    args,
+    cwd: ctx.root,
+    env: papersEnv,
+    timeoutMs: Math.max(60_000, Number(limits.paperTimeoutMs) || 90_000),
+  });
+  let primaryError = '';
+  let primaryRows = [];
+  if (cmdResult.ok) {
+    let data = await readJsonFileIfExists(ctx.paths.papersOutput);
+    if (data == null) data = parseJsonLoose(cmdResult.stdout);
+    primaryRows = extractRows(data);
+    if (primaryRows.length === 0) primaryError = 'dailypaper script produced no paper rows';
+  } else {
+    primaryError = cmdResult.error || `exit code ${cmdResult.code}`;
+  }
+  const primaryNormalized = primaryRows.map((row) => normalizePaperRow(row, { now: ctx.now })).filter(Boolean);
+  let unseen = selectPaperCandidates(primaryNormalized, { seen: ctx.seenMap });
+  let usedFallback = false;
+  let fallbackError = '';
+  const minPapers = Math.max(1, Math.floor(Number(limits.minPapers) || 20));
+  const targetPapers = Math.max(minPapers, Math.floor(Number(limits.targetPapers) || 25));
+  if (unseen.length < minPapers) {
+    usedFallback = true;
+    const settled = await Promise.allSettled([fetchHfFallback(ctx), fetchArxivFallback(ctx)]);
+    const fallbackRows = settled.filter((result) => result.status === 'fulfilled').flatMap((result) => result.value);
+    fallbackError = settled
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.reason?.message || String(result.reason))
+      .join('; ');
+    const fallbackNormalized = fallbackRows.map((row) => normalizePaperRow(row, { now: ctx.now })).filter(Boolean);
+    unseen = selectPaperCandidates([...primaryNormalized, ...fallbackNormalized], { seen: ctx.seenMap });
+  }
+  if (unseen.length < minPapers) {
+    const detail = [primaryError, fallbackError].filter(Boolean).join('; ');
+    throw new Error(`论文候选不足：至少需要 ${minPapers} 篇，去重与未见过滤后仅有 ${unseen.length} 篇${detail ? `（${detail}）` : ''}`);
+  }
+  const selected = unseen.slice(0, targetPapers);
+  for (const paper of selected) ctx.editorialDeduper.accept(paper);
+  const status = usedFallback ? 'fallback' : 'ok';
+  const error = usedFallback ? (primaryError || fallbackError || 'paper fallback used') : '';
+  return {
+    papers: selected,
+    status: makeSourceStatus('papers', 'Daily Papers (HF/arXiv)', 'en', status, selected.length, { ...(error ? { error } : {}), ...(usedFallback ? { fallback: true } : {}) }),
+  };
+}
+
+function normalizeTrendingRepo(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const fullName = String(raw.fullName || raw.full_name || raw.repo || (raw.owner && raw.name ? `${raw.owner}/${raw.name}` : '') || '').trim();
+  const url = String(raw.url || raw.html_url || (fullName ? `https://github.com/${fullName}` : '')).trim();
+  if (!fullName || !/^https?:\/\//i.test(url)) return null;
+  if (raw.relevant === false) return null;
+  const description = cleanText(raw.description || '', 600);
+  const starsTodayRaw = raw.stars_period ?? raw.starsToday ?? raw.stars_today;
+  const starsTodayNum = starsTodayRaw == null || starsTodayRaw === '' ? null : Number(starsTodayRaw);
+  const starsRaw = raw.stars_total ?? raw.stars ?? raw.stargazers_count ?? 0;
+  return {
+    fullName,
+    title: fullName,
+    url,
+    description,
+    summary: description,
+    stars: Number.isFinite(Number(starsRaw)) ? Number(starsRaw) : 0,
+    starsToday: Number.isFinite(starsTodayNum) ? starsTodayNum : null,
+    language: raw.language || null,
+    basis: 'trending-daily',
+    matchedKeywords: Array.isArray(raw.matched_keywords) ? raw.matched_keywords : [],
+    relevant: raw.relevant,
+    rank: Number(raw.rank) || null,
+  };
+}
+
+function normalizeSearchRepo(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const fullName = String(raw.full_name || raw.fullName || raw.repo || '').trim();
+  const url = String(raw.html_url || raw.url || (fullName ? `https://github.com/${fullName}` : '')).trim();
+  if (!fullName || !/^https?:\/\//i.test(url)) return null;
+  const description = cleanText(raw.description || '', 600);
+  const stars = Number(raw.stargazers_count ?? raw.stars ?? 0);
+  return {
+    fullName,
+    title: fullName,
+    url,
+    description,
+    summary: description,
+    stars: Number.isFinite(stars) ? stars : 0,
+    starsToday: null,
+    language: raw.language || null,
+    basis: 'search-topic-ai-7d',
+    matchedKeywords: [],
+    relevant: true,
+    rank: null,
+    pushedAt: raw.pushed_at || null,
+  };
+}
+
+function cleanReadmeExcerpt(text, maxChars = 1200) {
+  let value = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/^[\s#>*_`~\-+|]+/gm, ' ')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  value = truncateText(value, maxChars);
+  return value;
+}
+
+async function fetchGithubReadmes(items, ctx) {
+  const limits = ctx.limits;
+  const concurrency = Math.min(8, Math.max(1, Math.floor(Number(limits.githubReadmeConcurrency) || 5)));
+  const maxChars = Math.max(200, Number(limits.githubReadmeMaxChars) || 1200);
+  let cursor = 0;
+  const worker = async () => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= items.length) return;
+      const item = items[index];
+      try {
+        const url = `https://raw.githubusercontent.com/${item.fullName}/HEAD/README.md`;
+        const text = await fetchText(url, {
+          timeoutMs: 9000,
+          attempts: 1,
+          headers: { ...ARTICLE_HEADERS, Accept: 'text/plain,*/*;q=0.8' },
+          maxBytes: 512 * 1024,
+          fetchImpl: ctx.fetchImpl,
+        });
+        const excerpt = cleanReadmeExcerpt(text, maxChars);
+        if (excerpt) item.summary = [item.description, excerpt].filter(Boolean).join(' ').trim();
+      } catch {
+        /* README is best-effort; keep description as summary */
+      }
+      if (!String(item.summary || '').trim()) {
+        item.summary = `${item.fullName} — GitHub AI 项目（README 暂不可读）`;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, items.length)) }, () => worker()));
+}
+
+async function collectGithub(ctx, trendingResult) {
+  const limits = ctx.limits;
+  const topN = Math.max(0, Math.floor(Number(limits.githubTop) || 20));
+  const maxItems = Math.min(20, topN);
+  let trendingError = '';
+  let trendingEntries = [];
+  if (trendingResult && trendingResult.ok) {
+    let data = await readJsonFileIfExists(ctx.paths.githubTrendingOutput);
+    if (data == null) data = parseJsonLoose(trendingResult.stdout);
+    trendingEntries = extractRows(data).map(normalizeTrendingRepo).filter(Boolean);
+    if (trendingEntries.length === 0) trendingError = 'GitHub Trending returned no AI-related items';
+  } else {
+    trendingError = trendingResult?.error || 'GitHub Trending command failed';
+  }
+
+  const selected = [];
+  const seenKeys = new Set();
+  const addUnique = (repo) => {
+    if (selected.length >= maxItems) return false;
+    const key = repo.fullName.toLowerCase();
+    const urlKey = String(repo.url || '').toLowerCase();
+    if (seenKeys.has(key) || seenKeys.has(urlKey)) return false;
+    if (!ctx.githubDeduper.accept(repo).accepted) return false;
+    seenKeys.add(key);
+    seenKeys.add(urlKey);
+    selected.push(repo);
+    return true;
+  };
+  for (const repo of trendingEntries) {
+    if (!addUnique(repo)) {
+      if (selected.length >= maxItems) break;
+    }
+  }
+
+  let searchError = '';
+  let searchCountRaw = 0;
+  if (selected.length < maxItems) {
+    const since = addDays(ctx.reportDate, -((Math.max(1, Number(limits.githubSearchDays) || 7)) - 1));
+    const query = `topic:ai pushed:>=${since}`;
+    const perPage = Math.min(100, Math.max(1, Math.floor(Number(limits.githubSearchPerPage) || 50)));
+    const token = ctx.env.GITHUB_TOKEN;
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
+    for (let page = 1; page <= 2 && selected.length < maxItems; page += 1) {
+      const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=stars&order=desc&per_page=${perPage}&page=${page}`;
+      try {
+        const data = JSON.parse(await fetchText(url, { timeoutMs: 20_000, attempts: 1, headers, fetchImpl: ctx.fetchImpl }));
+        const items = asArray(data?.items);
+        searchCountRaw += items.length;
+        if (items.length === 0) break;
+        for (const raw of items) {
+          const repo = normalizeSearchRepo(raw);
+          if (!repo) continue;
+          addUnique(repo);
+          if (selected.length >= maxItems) break;
+        }
+        if (items.length < perPage) break;
+      } catch (error) {
+        searchError = error.message || String(error);
+        break;
+      }
+    }
+  }
+
+  await fetchGithubReadmes(selected, ctx);
+  const bundle = buildGithubBundle(selected, { maxItems });
+  const items = bundle ? bundle.items : [];
+  const status = items.length === 0
+    ? 'error'
+    : (trendingError || searchError ? 'fallback' : 'ok');
+  const error = [trendingError, searchError].filter(Boolean).join('; ');
+  return {
+    bundle,
+    status: makeSourceStatus('github', 'GitHub Trending + Search (topic:ai)', 'en', status, items.length, {
+      ...(error ? { error } : {}),
+      ...(status === 'fallback' ? { fallback: true } : {}),
+    }),
+    searchRawCount: searchCountRaw,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Markdown rendering                                                          */
+/* -------------------------------------------------------------------------- */
+
+function renderRawMarkdown(report) {
+  const lines = [];
+  lines.push(`# AI 日报原始素材 ${report.meta.reportDate}`);
+  lines.push('');
+  lines.push(`- 目标总数：${report.meta.target.total}；实际目标数 targetN：${report.meta.targetN}`);
+  lines.push(`- 数量：frontier ${report.meta.counts.frontier} / githubTop20 ${report.meta.counts.githubTop20}（子项 ${report.meta.counts.githubItems}）/ papers ${report.meta.counts.papers} / total ${report.meta.counts.total}`);
+  if (report.meta.shortfall) lines.push(`- 容量不足：${report.meta.shortfall}`);
+  lines.push(`- 生成时间：${report.meta.generatedAt}（${report.meta.timezone}）`);
+  lines.push('');
+  lines.push('## 来源状态');
+  lines.push('');
+  lines.push('| sourceId | 名称 | 语种 | 状态 | 数量 | 错误 |');
+  lines.push('| --- | --- | --- | --- | ---: | --- |');
+  for (const source of report.meta.sources) {
+    lines.push(`| ${source.id} | ${source.name} | ${source.lang} | ${source.status} | ${source.count} | ${(source.error || '').replace(/\|/g, '/')} |`);
+  }
+  lines.push('');
+  lines.push(`## Frontier（${report.frontier.length}）`);
+  lines.push('');
+  for (const item of report.frontier) {
+    lines.push(`### ${item.title}`);
+    lines.push(`- ${item.sourceName} · ${item.lang} · ${item.publishedAt || '时间未知'} · ${item.contentStatus}${item.heat ? ` · ${item.heat}` : ''}`);
+    lines.push(`- ${item.url}`);
+    lines.push(`- 摘要：${item.summary}`);
+    lines.push('');
+  }
+  lines.push('## GitHub 当日 AI 项目');
+  lines.push('');
+  for (const bundle of report.githubTop20) {
+    lines.push(`### ${bundle.title}`);
+    lines.push(`- ${bundle.summary}`);
+    for (const item of bundle.items || []) {
+      lines.push(`- #${item.rank} ${item.fullName} · ★${item.stars}${item.starsToday != null ? `（今日 +${item.starsToday}）` : ''} · ${item.language || '未知语言'} · ${item.basis}`);
+      lines.push(`  - ${item.url}`);
+      lines.push(`  - ${item.summary}`);
+    }
+    lines.push('');
+  }
+  lines.push(`## 论文（${report.papers.length}）`);
+  lines.push('');
+  for (const paper of report.papers) {
+    lines.push(`### ${paper.title}`);
+    lines.push(`- ${paper.sourceName} · score ${paper.score} · ${paper.upvotes ?? 0} upvotes · ${paper.paperDate || paper.publishedAt || ''}`);
+    lines.push(`- ${paper.url}`);
+    lines.push(`- 作者：${paper.authors || '未知'}`);
+    lines.push(`- 摘要：${paper.summary}`);
+    lines.push('');
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Main orchestrator                                                           */
+/* -------------------------------------------------------------------------- */
+
+export async function runCollect(options = {}) {
+  const root = path.resolve(options.root || ROOT);
+  const env = { ...process.env, ...(options.env || {}) };
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const configValue = options.config || JSON.parse(await fs.readFile(path.join(root, 'config', 'sources.json'), 'utf8'));
+  const timezone = configValue.timezone || 'Asia/Shanghai';
+  const reportDate = options.date || env.REPORT_DATE || reportDateIn(timezone, now);
+  validateReportDate(reportDate);
+  const limits = { ...DEFAULT_LIMITS, ...(configValue.limits || {}) };
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const logger = options.logger || console;
+  const paths = getRunPaths(root, reportDate);
+  await fs.mkdir(paths.tmpDir, { recursive: true });
+  await fs.mkdir(paths.rawDir, { recursive: true });
+
+  let seenState;
+  if (options.seenState !== undefined) {
+    if (!options.seenState || typeof options.seenState !== 'object') throw new TypeError('seenState must be an object with a seen map');
+    seenState = options.seenState;
+  } else {
+    seenState = await loadSeenState(resolveStatePath({ env, root, cwd: root }));
+  }
+  const seenMap = seenState.seen && typeof seenState.seen === 'object' ? seenState.seen : seenState;
+
+  const ctx = {
+    root,
+    env,
+    now,
+    reportDate,
+    timezone,
+    config: configValue,
+    limits,
+    fetchImpl,
+    runCommand: options.runCommand || null,
+    logger,
+    paths,
+    python: env.PYTHON_COMMAND || 'python',
+    seenMap,
+    editorialDeduper: createDeduper({ seen: seenMap }),
+    githubDeduper: createDeduper({ seen: seenMap }),
+  };
+
+  const invoke = commandInvoker(ctx);
+  const githubArgs = [
+    paths.skills.githubTrending,
+    '--since',
+    'daily',
+    '--output',
+    paths.githubTrendingOutput,
+  ];
+
+  // Primary sources run in parallel: cclank per-source subprocesses, cclank RSS
+  // OPML subprocess, dailypaper script, and GitHub Trending script.
+  const [cclankResult, rssResult, paperResult, trendingResult] = await Promise.all([
+    collectCclankSources(ctx),
+    collectMainFeeds(ctx),
+    collectPapers(ctx),
+    invoke({
+      command: ctx.python,
+      args: githubArgs,
+      cwd: root,
+      env: { ...env, DAILYPAPER_CONFIG: path.join(root, 'config', 'dailypaper.json'), DAILYPAPER_TEMP_DIR: paths.tmpDir },
+      timeoutMs: Math.max(30_000, Number(limits.githubTimeoutMs) || 45_000),
+    }),
+  ]);
+
+  // GitHub Search + README enrichment is independent from editorial dedupe.
+  const githubResult = await collectGithub(ctx, trendingResult);
+
+  const githubSlot = githubResult.bundle ? 1 : 0;
+  const targetTotal = Math.max(1, Math.floor(Number(limits.targetTotal) || 100));
+  const targetPapers = Math.max(1, Math.floor(Number(limits.targetPapers) || 25));
+  const paperCount = paperResult.papers.length;
+  const frontierTarget = Math.max(0, targetTotal - paperCount - githubSlot);
+  const frontierPool = [...cclankResult.items, ...rssResult.items];
+  const frontier = selectFrontierCandidates(frontierPool, {
+    limit: frontierTarget,
+    limits,
+    deduper: ctx.editorialDeduper,
+    now,
+  });
+  await enrichFrontierContent(frontier, { limits, fetchImpl, logger, now });
+
+  const githubTop20 = githubResult.bundle ? [githubResult.bundle] : [];
+  const githubItems = githubTop20[0]?.items?.length ?? 0;
+  const targetN = frontier.length + paperCount + githubSlot;
+  const shortfall = targetN < targetTotal
+    ? `候选容量不足：目标 ${targetTotal} 条，实际 ${targetN} 条（frontier ${frontier.length}、githubTop20 ${githubSlot}、papers ${paperCount}）；已按实际可用数量发布。`
+    : null;
+  const sources = [
+    ...cclankResult.statuses,
+    rssResult.status,
+    paperResult.status,
+    githubResult.status,
+  ];
+  const report = {
+    schemaVersion: 2,
+    meta: {
+      reportDate,
+      timezone,
+      generatedAt: now.toISOString(),
+      targetN,
+      counts: {
+        frontier: frontier.length,
+        githubTop20: githubTop20.length,
+        githubItems,
+        papers: paperCount,
+        total: targetN,
+      },
+      target: { total: targetTotal, papers: targetPapers, minPapers: Math.floor(Number(limits.minPapers) || 20) },
+      shortfall,
+      sources,
+      dedupe: {
+        stateFile: 'state/seen.json',
+        seenCount: Object.keys(seenMap).length,
+        editorial: ctx.editorialDeduper.stats,
+        github: ctx.githubDeduper.stats,
+      },
+    },
+    frontier,
+    githubTop20,
+    papers: paperResult.papers,
+  };
+  await fs.writeFile(paths.rawJsonPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  await fs.writeFile(paths.rawMdPath, renderRawMarkdown(report), 'utf8');
+  return report;
 }
 
 function isDirectExecution() {
   if (!process.argv[1]) return false;
-  const entry = path.resolve(process.argv[1]);
-  const modulePath = fileURLToPath(import.meta.url);
-  return process.platform === 'win32' ? entry.toLowerCase() === modulePath.toLowerCase() : entry === modulePath;
+  try {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
 }
 
 if (isDirectExecution()) {
-  await main();
+  try {
+    const report = await runCollect({});
+    console.log(
+      `[collect] raw.json ready: total=${report.meta.targetN}/100, frontier=${report.meta.counts.frontier}, githubTop20=${report.meta.counts.githubTop20} (${report.meta.counts.githubItems} items), papers=${report.meta.counts.papers}`,
+    );
+    if (report.meta.shortfall) console.warn(`[collect] shortfall: ${report.meta.shortfall}`);
+    for (const source of report.meta.sources) {
+      if (source.status !== 'ok') {
+        console.warn(`[collect] source ${source.id}: ${source.status} (${source.count})${source.error ? ` — ${source.error}` : ''}`);
+      }
+    }
+  } catch (error) {
+    console.error(`[collect] FAILED: ${error?.message || error}`);
+    process.exitCode = 1;
+  }
 }

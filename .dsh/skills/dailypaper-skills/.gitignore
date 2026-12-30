@@ -1,0 +1,5 @@
+# Local Python bytecode caches generated when running the synced scripts.
+# These are not part of the upstream skill and must not be committed by the daily workflow.
+__pycache__/
+*.pyc
+*.pyo

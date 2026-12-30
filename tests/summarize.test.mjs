@@ -8,6 +8,7 @@ import {
   GITHUB_BUNDLE_SUMMARY_LIMIT,
   GITHUB_ITEM_SUMMARY_LIMIT,
   VULN_SUMMARY_LIMIT,
+  repairUnknownPaperLinks,
 } from '../scripts/summarize.mjs';
 
 const raw = {
@@ -165,4 +166,29 @@ test('没有漏洞材料时生成 0 条说明，不编造 V 条目', () => {
 
 test('漏洞目标条数超过50会拒绝生成', () => {
   assert.throws(() => buildVulnPrompt({ date: '2026-12-30', vulns: { meta: { targetN: 51 }, vulns: [] }, adapterSkill, sepiaSkill: '' }), /超过50/);
+});
+
+test('论文模型名匹配且链接唯一时，修正模型写错的 arXiv 链接', () => {
+  const paperRaw = {
+    frontier: [],
+    papers: [
+      { title: 'MiniCPM-o 4.5: Towards Real-Time Full-Duplex Omni-Modal Interaction', url: 'https://arxiv.org/abs/2604.27393' },
+      { title: 'MiniCPM-V 4.5: Cooking Efficient MLLMs via Architecture, Data, and Training Recipe', url: 'https://arxiv.org/abs/2509.18154' },
+    ],
+  };
+  const report = [
+    '1. [MiniCPM-o 4.5：9B 参数实现实时全双工全模态交互](https://arxiv.org/abs/2616.27393)',
+    '正文。',
+    '',
+    '2. [MiniCPM-V 4.5：8B 多模态模型](https://arxiv.org/abs/2509.18154)',
+    '正文。',
+    '',
+    '3. [无法对应的未知论文](https://arxiv.org/abs/2616.99999)',
+    '正文。',
+  ].join('\n');
+  const result = repairUnknownPaperLinks(report, paperRaw);
+  assert.equal(result.repairs.length, 1);
+  assert.match(result.report, /MiniCPM-o 4\.5：9B 参数实现实时全双工全模态交互\]\(https:\/\/arxiv\.org\/abs\/2604\.27393\)/);
+  assert.match(result.report, /MiniCPM-V 4\.5：8B 多模态模型\]\(https:\/\/arxiv\.org\/abs\/2509\.18154\)/);
+  assert.match(result.report, /无法对应的未知论文\]\(https:\/\/arxiv\.org\/abs\/2616\.99999\)/);
 });

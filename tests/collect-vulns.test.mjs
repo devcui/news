@@ -7,6 +7,7 @@ import {
   TARGET_VULNS,
   MAX_AI_VULNS,
   MIN_NON_AI_VULNS,
+  DEFAULT_RESERVE_VULNS,
   KEV_URL,
   NVD_API_URL,
   GHSA_API_URL,
@@ -1150,7 +1151,50 @@ test('selectFinalVulns: AI capped at 30 with >=20 non-AI seats, and fills remain
   assert.equal(fifteen.nonAiCount, 15);
 
   const empty = selectFinalVulns([]);
-  assert.deepEqual(empty, { selected: [], aiCount: 0, nonAiCount: 0 });
+  assert.deepEqual(empty, { selected: [], aiCount: 0, nonAiCount: 0, reserves: [] });
+});
+
+test('selectFinalVulns: reserves are ordered, capped, and exclude selected/duplicate entries', () => {
+  const make = (count, prefix, ai, score) =>
+    Array.from({ length: count }, (_, index) => {
+      const id = `CVE-2026-${prefix === 'ai' ? '7' : '8'}${String(index).padStart(3, '0')}`;
+      return {
+        ...rankedVuln({ id, score, ai, patch: false }),
+        cveId: id,
+        ghsaId: '',
+        aliases: [],
+        title: `Vuln ${id}`,
+        url: `https://nvd.nist.gov/vuln/detail/${id}`,
+        advisoryUrl: `https://nvd.nist.gov/vuln/detail/${id}`,
+      };
+    });
+  const items = sortVulns([...make(50, 'ai', true, 9.5), ...make(35, 'nonai', false, 7.5)]);
+  const result = selectFinalVulns(items);
+
+  assert.equal(result.selected.length, 50);
+  const selectedRefs = new Set(result.selected);
+  const selectedIds = new Set(result.selected.map((item) => item.id));
+  const unselected = items.filter((item) => !selectedRefs.has(item));
+  assert.ok(unselected.length > DEFAULT_RESERVE_VULNS, 'fixture should leave more reserves than the default cap');
+  assert.equal(result.reserves.length, DEFAULT_RESERVE_VULNS);
+  assert.deepEqual(result.reserves, unselected.slice(0, DEFAULT_RESERVE_VULNS), 'reserves keep sorted input order');
+  assert.ok(result.reserves.every((item) => !selectedRefs.has(item) && !selectedIds.has(item.id)));
+  assert.equal(new Set(result.reserves.map((item) => item.id)).size, result.reserves.length);
+
+  const capped = selectFinalVulns(items, { reserveLimit: 5 });
+  assert.deepEqual(capped.reserves, unselected.slice(0, 5));
+  assert.deepEqual(selectFinalVulns(items, { reserveLimit: 0 }).reserves, []);
+
+  // Duplicates of a selected entry and duplicates inside the reserve list are skipped.
+  const firstUnselected = unselected[0];
+  const duplicateSelected = { ...result.selected[0] };
+  const duplicateReserve = { ...firstUnselected };
+  const deduped = selectFinalVulns([...items, duplicateSelected, duplicateReserve]);
+  assert.equal(deduped.selected.length, 50);
+  assert.equal(deduped.reserves.length, DEFAULT_RESERVE_VULNS);
+  assert.ok(!deduped.reserves.some((item) => item.id === result.selected[0].id));
+  assert.equal(deduped.reserves.filter((item) => item.id === firstUnselected.id).length, 1);
+  assert.deepEqual(deduped.reserves, unselected.slice(0, DEFAULT_RESERVE_VULNS));
 });
 
 // ---------------------------------------------------------------------------
@@ -1466,6 +1510,8 @@ test('runCollect: end-to-end merge, ordering, AI quota fields, raw JSON/Markdown
   const raw = JSON.parse(await fs.readFile(result.rawPath, 'utf8'));
   const markdown = await fs.readFile(result.markdownPath, 'utf8');
   assert.equal(raw.schemaVersion, 1);
+  assert.ok(Array.isArray(raw.reserves), 'raw.json exposes reserves at the top level');
+  assert.deepEqual(raw.reserves, []);
   assert.equal(raw.meta.reportDate, REPORT_DATE);
   assert.equal(raw.meta.timezone, 'Asia/Shanghai');
   assert.equal(raw.meta.generatedAt, NOW.toISOString());
@@ -1597,6 +1643,46 @@ test('runCollect: end-to-end merge, ordering, AI quota fields, raw JSON/Markdown
   assert.equal(JSON.parse(await fs.readFile(result.rawPath, 'utf8')).meta.filteredSeen, 0);
   await assert.rejects(fs.access(path.join(root, 'state', 'vuln-seen.json')));
   assert.ok(firstRaw.length > 0);
+});
+
+test('runCollect: raw.json keeps ordered, capped unselected qualified vulnerabilities in reserves without touching state', async (t) => {
+  const root = await makeTempRoot(t);
+  const { routes } = integrationRoutes();
+  const manyKev = Array.from({ length: 80 }, (_, index) =>
+    kevEntry({
+      cveID: `CVE-2026-${String(5000 + index)}`,
+      dateAdded: '2026-12-27',
+      vendorProject: 'ReserveCo',
+      product: `Widget ${index}`,
+      vulnerabilityName: `ReserveCo Widget ${index} Command Injection`,
+      shortDescription: `ReserveCo Widget ${index} contains a command injection vulnerability that allows remote attackers to execute arbitrary commands.`,
+      knownRansomwareCampaignUse: 'Unknown',
+    }),
+  );
+  const reserveRoutes = [
+    [(href) => href === KEV_URL, () => ({ vulnerabilities: manyKev })],
+    ...routes.filter(([matcher]) => !matcher(KEV_URL)),
+  ];
+  const result = await runCollect({
+    env: { REPORT_DATE },
+    root,
+    cwd: root,
+    now: NOW,
+    fetchImpl: routeFetch(reserveRoutes).impl,
+    sleep: noSleep,
+  });
+
+  const raw = JSON.parse(await fs.readFile(result.rawPath, 'utf8'));
+  assert.equal(raw.meta.targetN, raw.vulns.length);
+  assert.equal(raw.vulns.length, TARGET_VULNS);
+  assert.ok(raw.meta.qualified > TARGET_VULNS + DEFAULT_RESERVE_VULNS);
+  assert.equal(raw.reserves.length, DEFAULT_RESERVE_VULNS);
+  const selectedIds = new Set(raw.vulns.map((vuln) => vuln.id));
+  const reserveIds = raw.reserves.map((vuln) => vuln.id);
+  assert.equal(new Set(reserveIds).size, reserveIds.length, 'reserves must not contain duplicates');
+  assert.ok(reserveIds.every((id) => !selectedIds.has(id)), 'reserves must exclude selected entries');
+  assert.ok(raw.reserves.every((vuln) => vuln.id && vuln.title && vuln.url), 'reserves keep normal vulnerability fields');
+  assert.equal((await fs.readdir(path.join(root, 'state'))).length, 0, 'collect does not mark reserves as seen');
 });
 
 test('runCollect: existing state filters seen items, commit then makes history fully exhausted, state bytes untouched by collect', async (t) => {

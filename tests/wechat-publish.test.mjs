@@ -12,7 +12,9 @@ import {
   batchArticles,
   buildDraftPayload,
   buildWechatArticles,
+  buildWechatArticlesWithRenderer,
   forwardWechatRequest,
+  publishWechatDrafts,
   publishWechatArticles,
   redactSensitive,
   runCli,
@@ -1244,6 +1246,100 @@ test('CLI dry-run 不调用 fetch，只写 .tmp/wechat-dry-run 并输出篇数/�
   });
 });
 
+test('第三方排版器拆篇后保留顶层序号并让脚注随篇输出', async () => {
+  const lines = ['# AI 每日简报｜2026-12-31', ''];
+  for (let index = 1; index <= 6; index += 1) {
+    lines.push(
+      `${index}. [第${index}条测试标题](https://example.com/item-${index})`,
+      `   这是第${index}条的正文内容，包含足够多的中文字符来测试分篇和链接脚注。`.repeat(4),
+      '',
+    );
+  }
+  const articles = await buildWechatArticlesWithRenderer(lines.join('\n'), {
+    date: '2026-12-31',
+    reportUrl: REPORT_URL,
+    maxHtmlChars: 1600,
+  });
+  assert.ok(articles.length > 1, '长报告应拆成多篇');
+  for (const article of articles) {
+    assert.ok(article.content.startsWith('<section '));
+    assert.ok(article.content.length < 1600);
+    assert.ok(article.content.includes('example.com/item-'));
+    assert.ok(article.content.includes('第') && article.content.includes('条测试标题'));
+    assert.ok(article.content.includes('注')); // 脚注区随每篇输出
+  }
+  const allText = articles
+    .map((article) => visibleText(article.content))
+    .join('\n')
+    .replace(/\s+/g, ' ');
+  for (let index = 1; index <= 6; index += 1) {
+    assert.match(allText, new RegExp(`(?:^|\\s)${index}\\.\\s*第${index}条测试标题`));
+  }
+});
+
+test('publishWechatDrafts 只调用创建草稿所需的三个接口，绝不调用 freepublish', async () => {
+  const article = makeArticle();
+  const mock = createWechatFetch({ statuses: [0] });
+  const logs = [];
+  const result = await publishWechatDrafts({
+    articles: [article],
+    appId: APP_ID,
+    appSecret: APP_SECRET,
+    coverPath,
+    fetchImpl: mock.fetchImpl,
+    log: (line) => logs.push(String(line)),
+  });
+  assert.equal(result.articleCount, 1);
+  assert.equal(result.batchCount, 1);
+  assert.equal(result.results[0].draftMediaId, 'draft-media-1');
+  assert.deepEqual(result.results[0].articleTitles, [article.title]);
+  assert.deepEqual(
+    mock.calls.map((call) => call.path),
+    ['/cgi-bin/stable_token', '/cgi-bin/material/add_material', '/cgi-bin/draft/add'],
+  );
+  assert.ok(logs.every((line) => !/freepublish|发布任务已提交/.test(line)));
+  for (const secret of [TOKEN, APP_SECRET, APP_ID]) {
+    assert.ok(!logs.join('\n').includes(secret));
+  }
+});
+
+test('CLI 默认只保存到公众号草稿箱，不提交发布', async () => {
+  const markdown = '# AI 每日简报｜2026-12-31\n\n## 今日要点\n\n- 默认草稿模式测试新闻\n';
+  await withReportDir(markdown, async (cwd) => {
+    const stdout = makeStream();
+    const stderr = makeStream();
+    const mock = createWechatFetch({ statuses: [0] });
+    const exitCode = await runCli(
+      ['--cover', coverPath],
+      {
+        cwd,
+        env: {
+          REPORT_DATE: '2026-12-31',
+          WECHAT_APP_ID: APP_ID,
+          WECHAT_APP_SECRET: APP_SECRET,
+        },
+        fetchImpl: mock.fetchImpl,
+        stdout,
+        stderr,
+      },
+    );
+    assert.equal(exitCode, 0, stderr.text());
+    assert.equal(stderr.text(), '');
+    assert.match(stdout.text(), /草稿已保存到公众号草稿箱/);
+    assert.match(stdout.text(), /未自动发布/);
+    assert.match(stdout.text(), /draft-media-1/);
+    assert.deepEqual(
+      mock.calls.map((call) => call.path),
+      ['/cgi-bin/stable_token', '/cgi-bin/material/add_material', '/cgi-bin/draft/add'],
+    );
+    assert.ok(!mock.calls.some((call) => /freepublish/.test(call.path)));
+    for (const secret of [TOKEN, APP_SECRET, APP_ID]) {
+      assert.ok(!stdout.text().includes(secret));
+      assert.ok(!stderr.text().includes(secret));
+    }
+  });
+});
+
 test('CLI 真实模式缺少 Secrets 时明确失败、不输出任何值、不调用 fetch', async () => {
   const markdown = '# AI 每日简报｜2026-12-31\n\n测试正文。\n';
   await withReportDir(markdown, async (cwd) => {
@@ -1277,7 +1373,7 @@ test('CLI 真实模式使用 mock fetch 发布成功，且不写 dry-run 目录�
     const stderr = makeStream();
     const mock = createWechatFetch({ statuses: [0] });
     const exitCode = await runCli(
-      ['--poll-attempts', '2', '--poll-interval-ms', '0', '--cover', coverPath],
+      ['--publish', '--poll-attempts', '2', '--poll-interval-ms', '0', '--cover', coverPath],
       {
         cwd,
         env: {
@@ -1354,7 +1450,7 @@ test('CLI 真实模式支持 WECHAT_PROXY_URL 覆盖，以及 WECHAT_DIRECT=1 �
     const stderr = makeStream();
     const mock = createWechatFetch({ statuses: [0], expectedProxyUrl: customProxy });
     const exitCode = await runCli(
-      ['--poll-attempts', '2', '--poll-interval-ms', '0', '--cover', coverPath],
+      ['--publish', '--poll-attempts', '2', '--poll-interval-ms', '0', '--cover', coverPath],
       {
         cwd,
         env: {
@@ -1383,7 +1479,7 @@ test('CLI 真实模式支持 WECHAT_PROXY_URL 覆盖，以及 WECHAT_DIRECT=1 �
     const stderr = makeStream();
     const mock = createWechatFetch({ statuses: [0], expectedProxyUrl: null });
     const exitCode = await runCli(
-      ['--poll-attempts', '2', '--poll-interval-ms', '0', '--cover', coverPath],
+      ['--publish', '--poll-attempts', '2', '--poll-interval-ms', '0', '--cover', coverPath],
       {
         cwd,
         env: {

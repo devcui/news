@@ -290,6 +290,7 @@ test('runCollect orchestrates real config with fake skills: 100 total from weigh
   const rawMdPath = path.join(root, 'raw', REPORT_DATE, 'raw.md');
   const onDisk = JSON.parse(await fs.readFile(rawJsonPath, 'utf8'));
   assert.deepEqual(onDisk, report);
+  assert.ok(Object.hasOwn(onDisk, 'reserves'), 'raw.json exposes top-level reserves');
   assert.match(await fs.readFile(rawMdPath, 'utf8'), /AI 日报原始素材 2026-12-30/);
 
   assert.equal(report.schemaVersion, 2);
@@ -316,6 +317,33 @@ test('runCollect orchestrates real config with fake skills: 100 total from weigh
   assert.equal(selection.weights.typeWeights.frontier, 1);
   assert.equal(selection.weights.typeWeights.paper, 1);
   assert.ok(selection.firstUnselected, 'pool larger than selection should expose the first unselected candidate');
+  assert.deepEqual(selection.reserves.limits, { frontier: 30, papers: 30 });
+  assert.equal(selection.reserves.counts.frontier, report.reserves.frontier.length);
+  assert.equal(selection.reserves.counts.papers, report.reserves.papers.length);
+  assert.equal(selection.reserves.counts.total, report.reserves.frontier.length + report.reserves.papers.length);
+  assert.deepEqual(report.meta.reserveCounts, {
+    frontier: report.reserves.frontier.length,
+    papers: report.reserves.papers.length,
+  });
+  assert.ok(Array.isArray(onDisk.reserves.frontier) && Array.isArray(onDisk.reserves.papers));
+  const unselectedRanking = selection.ranking.filter((entry) => !entry.selected);
+  assert.deepEqual(
+    report.reserves.frontier.map((item) => item.id),
+    unselectedRanking.filter((entry) => entry.type === 'frontier').slice(0, 30).map((entry) => entry.id),
+    'frontier reserves keep global score order and respect the default cap',
+  );
+  assert.deepEqual(
+    report.reserves.papers.map((item) => item.id),
+    unselectedRanking.filter((entry) => entry.type === 'paper').slice(0, 30).map((entry) => entry.id),
+    'paper reserves keep global score order and respect the default cap',
+  );
+  const selectedReserveIds = new Set([...report.frontier, ...report.papers].map((item) => item.id));
+  const reserveKeys = [...report.reserves.frontier, ...report.reserves.papers].map((item) => `${item.sourceId}:${item.id}`);
+  assert.equal(new Set(reserveKeys).size, reserveKeys.length, 'reserves have no duplicates');
+  assert.ok(
+    [...report.reserves.frontier, ...report.reserves.papers].every((item) => !selectedReserveIds.has(item.id)),
+    'reserves never overlap selected entries',
+  );
   assert.deepEqual(report.meta.counts, {
     frontier: selection.selected.frontier,
     githubTop20: 1,
@@ -731,6 +759,8 @@ test('fewer papers than pool target never throw: publish actual count, honest sh
   const raw = JSON.parse(await fs.readFile(path.join(root, 'raw', REPORT_DATE, 'raw.json'), 'utf8'));
   assert.equal(raw.meta.targetN, 5);
   assert.equal(raw.papers.length, 5);
+  assert.deepEqual(raw.reserves, { frontier: [], papers: [] });
+  assert.deepEqual(report.meta.reserveCounts, { frontier: 0, papers: 0 });
   const sources = Object.fromEntries(report.meta.sources.map((source) => [source.id, source]));
   assert.equal(sources.papers.status, 'ok');
   assert.equal(sources.papers.count, 5);
@@ -1052,4 +1082,83 @@ test('weighted selection caps at 100, keeps one mandatory GitHub bundle, and fil
   assert.equal(sparse.selection.selected.papers, 0);
   assert.equal(sparse.selection.firstUnselected, null);
   assert.equal(sparse.selection.cutoff.rank, 2);
+});
+
+test('weighted selection keeps ordered, non-overlapping reserves with configurable caps', () => {
+  const frontier = weightedFrontierFixture(12);
+  const papers = weightedPaperFixture(12);
+  const bundle = weightedGithubBundleFixture(20);
+  const run = (options = {}) =>
+    selectWeightedReportCandidates({
+      frontier,
+      papers,
+      githubTop20: [bundle],
+      targetTotal: 10,
+      now: NOW,
+      weights: undefined,
+      deduper: createDeduper({ seen: {} }),
+      ...options,
+    });
+
+  const result = run();
+  assert.equal(result.selection.selected.total, 10);
+  assert.equal(result.selection.selected.githubTop20, 1);
+  assert.equal(result.selection.selected.papers, 9);
+  assert.equal(result.selection.selected.frontier, 0);
+
+  const unselected = result.selection.ranking.filter((entry) => !entry.selected);
+  const expectedFrontier = unselected.filter((entry) => entry.type === 'frontier').map((entry) => entry.id);
+  const expectedPapers = unselected.filter((entry) => entry.type === 'paper').map((entry) => entry.id);
+  assert.equal(expectedFrontier.length, 12);
+  assert.equal(expectedPapers.length, 3);
+  assert.deepEqual(result.reserves.frontier.map((item) => item.id), expectedFrontier);
+  assert.deepEqual(result.reserves.papers.map((item) => item.id), expectedPapers);
+  assert.deepEqual(result.selection.reserves, {
+    limits: { frontier: 30, papers: 30 },
+    counts: { frontier: 12, papers: 3, total: 15 },
+  });
+  const selectedIds = new Set([...result.frontier, ...result.papers].map((item) => item.id));
+  assert.ok(result.reserves.frontier.every((item) => !selectedIds.has(item.id)));
+  assert.ok(result.reserves.papers.every((item) => !selectedIds.has(item.id)));
+  assert.equal(new Set(result.reserves.frontier.map((item) => item.id)).size, result.reserves.frontier.length);
+  assert.equal(new Set(result.reserves.papers.map((item) => item.id)).size, result.reserves.papers.length);
+
+  const capped = run({ reserveFrontier: 4, reservePapers: 2 });
+  assert.deepEqual(capped.reserves.frontier.map((item) => item.id), expectedFrontier.slice(0, 4));
+  assert.deepEqual(capped.reserves.papers.map((item) => item.id), expectedPapers.slice(0, 2));
+  assert.deepEqual(capped.selection.reserves.limits, { frontier: 4, papers: 2 });
+  assert.deepEqual(capped.selection.reserves.counts, { frontier: 4, papers: 2, total: 6 });
+
+  const nested = run({ reserveLimits: { frontier: 1, papers: 1 } });
+  assert.deepEqual(nested.reserves.frontier.map((item) => item.id), expectedFrontier.slice(0, 1));
+  assert.deepEqual(nested.reserves.papers.map((item) => item.id), expectedPapers.slice(0, 1));
+
+  const zero = run({ reserveLimits: { frontier: 0, papers: 0 } });
+  assert.deepEqual(zero.reserves, { frontier: [], papers: [] });
+  assert.deepEqual(zero.selection.reserves.counts, { frontier: 0, papers: 0, total: 0 });
+});
+
+test('reserves only draw from eligible candidates: non-AI and seen entries never enter reserves', () => {
+  const frontier = weightedFrontierFixture(12);
+  frontier[0].title = 'Border death investigation raises questions about policy';
+  frontier[0].summary = 'A social news report about a border death investigation and public policy.';
+  const seenItem = frontier[1];
+  const seen = seenMapFor([seenItem]);
+  const result = selectWeightedReportCandidates({
+    frontier,
+    papers: weightedPaperFixture(12),
+    githubTop20: [weightedGithubBundleFixture(20)],
+    targetTotal: 10,
+    now: NOW,
+    weights: undefined,
+    deduper: createDeduper({ seen }),
+  });
+
+  assert.equal(result.selection.pool.frontier, 10, 'non-AI and already-seen frontier candidates are absent from the pool');
+  assert.equal(result.selection.selected.papers, 9);
+  assert.equal(result.reserves.frontier.length, 10);
+  const reserveIds = new Set(result.reserves.frontier.map((item) => item.id));
+  assert.ok(!reserveIds.has(frontier[0].id), 'non-AI candidate cannot be a reserve');
+  assert.ok(!reserveIds.has(seenItem.id), 'seen candidate cannot be a reserve');
+  assert.equal(new Set([...reserveIds]).size, result.reserves.frontier.length);
 });

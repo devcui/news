@@ -1475,6 +1475,12 @@ function normalizedTargetTotal(value) {
   return Math.min(100, Math.max(0, Math.floor(num)));
 }
 
+function normalizedReserveLimit(value, fallback = 30) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.floor(num));
+}
+
 function isRejectedByDeduper(deduper, item) {
   if (!deduper) return false;
   const status = deduper.inspect(item).status;
@@ -1616,6 +1622,29 @@ export function selectWeightedReportCandidates(options = {}) {
     : null);
   const githubItems = githubTop20[0]?.items?.length ?? 0;
   const selectedCount = githubSlot + selectedFrontier.length + selectedPapers.length;
+  const reserveLimits = {
+    frontier: normalizedReserveLimit(options.reserveLimits?.frontier ?? options.reserveFrontier, 30),
+    papers: normalizedReserveLimit(options.reserveLimits?.papers ?? options.reservePapers, 30),
+  };
+  // Build fallback reserves from unselected candidates only. A fresh deduper is
+  // seeded with the selected items first, so reserves can never duplicate an
+  // accepted entry or one another. Order stays the original combined score order.
+  const reserveDeduper = createDeduper({ seen: {} });
+  for (const item of [...selectedFrontier, ...selectedPapers]) reserveDeduper.accept(item);
+  const reserves = { frontier: [], papers: [] };
+  for (const entry of combined) {
+    if (entry.selected) continue;
+    if (
+      (entry.type === 'frontier' && reserves.frontier.length >= reserveLimits.frontier) ||
+      (entry.type === 'paper' && reserves.papers.length >= reserveLimits.papers)
+    ) {
+      continue;
+    }
+    const result = reserveDeduper.accept(entry.item);
+    if (!result.accepted) continue;
+    if (entry.type === 'frontier') reserves.frontier.push(entry.item);
+    else reserves.papers.push(entry.item);
+  }
   const ranking = combined.map((entry) => ({
     rank: entry.rank,
     type: entry.type,
@@ -1654,6 +1683,14 @@ export function selectWeightedReportCandidates(options = {}) {
       githubItems,
       total: selectedCount,
     },
+    reserves: {
+      limits: reserveLimits,
+      counts: {
+        frontier: reserves.frontier.length,
+        papers: reserves.papers.length,
+        total: reserves.frontier.length + reserves.papers.length,
+      },
+    },
     cutoff: describeEntry(cutoffEntry),
     firstUnselected: describeEntry(firstUnselectedEntry),
     weights: {
@@ -1673,6 +1710,7 @@ export function selectWeightedReportCandidates(options = {}) {
     frontier: selectedFrontier,
     papers: selectedPapers,
     githubTop20,
+    reserves,
     selection,
   };
 }
@@ -2712,6 +2750,10 @@ export async function runCollect(options = {}) {
     resolvedWeights: ctx.selectionWeights,
     weightsSource: ctx.weightsSource,
     targetTotal,
+    reserveLimits: {
+      frontier: limits.reserveFrontier,
+      papers: limits.reservePapers,
+    },
     deduper: ctx.editorialDeduper,
     now,
     stats: ctx.aiFiltered,
@@ -2722,6 +2764,7 @@ export async function runCollect(options = {}) {
 
   const githubTop20 = selectionResult.githubTop20;
   const papers = selectionResult.papers;
+  const reserves = selectionResult.reserves || { frontier: [], papers: [] };
   const paperCount = papers.length;
   const githubSlot = githubTop20.length;
   const githubItems = githubTop20[0]?.items?.length ?? 0;
@@ -2757,6 +2800,10 @@ export async function runCollect(options = {}) {
       },
       target: { total: targetTotal },
       selection: selectionResult.selection,
+      reserveCounts: {
+        frontier: reserves.frontier.length,
+        papers: reserves.papers.length,
+      },
       aiFiltered,
       shortfall,
       sources,
@@ -2770,6 +2817,7 @@ export async function runCollect(options = {}) {
     frontier,
     githubTop20,
     papers,
+    reserves,
   };
   await fs.writeFile(paths.rawJsonPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   await fs.writeFile(paths.rawMdPath, renderRawMarkdown(report), 'utf8');

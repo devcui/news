@@ -27,6 +27,7 @@ import {
   hashVulnKey,
   loadVulnState,
   resolveVulnStatePath,
+  vulnHashes,
   vulnKeys,
 } from './vuln-dedupe.mjs';
 
@@ -36,6 +37,7 @@ export const TARGET_VULNS = 50;
 export const DEFAULT_LOOKBACK_DAYS = 7;
 export const MAX_AI_VULNS = 30;
 export const MIN_NON_AI_VULNS = 20;
+export const DEFAULT_RESERVE_VULNS = 20;
 export const REQUEST_TIMEOUT_MS = 35_000;
 export const TOTAL_BUDGET_MS = 270_000;
 export const DEFAULT_TIMEZONE = 'Asia/Shanghai';
@@ -426,7 +428,12 @@ export function sortVulns(items) {
  */
 export function selectFinalVulns(
   sortedItems,
-  { target = TARGET_VULNS, maxAi = MAX_AI_VULNS, minNonAi = MIN_NON_AI_VULNS } = {},
+  {
+    target = TARGET_VULNS,
+    maxAi = MAX_AI_VULNS,
+    minNonAi = MIN_NON_AI_VULNS,
+    reserveLimit = DEFAULT_RESERVE_VULNS,
+  } = {},
 ) {
   const items = asArray(sortedItems);
   const nonAi = items.filter((item) => !item?.aiRelated);
@@ -438,10 +445,41 @@ export function selectFinalVulns(
   const aiTake = ai.slice(0, Math.min(aiCap, target));
   const nonAiTake = nonAi.slice(0, Math.max(0, target - aiTake.length));
   const chosen = new Set([...aiTake, ...nonAiTake]);
+  const selected = items.filter((item) => chosen.has(item));
+
+  // Keep sorted, qualified, unselected candidates as fallback reserves for
+  // downstream audits. Exclude duplicates of selected entries and duplicates
+  // among reserves (by reference, vulnerability hash, and id). Reserves are
+  // capped by `reserveLimit` (default 20) and never enter the seen state.
+  const parsedLimit = Math.floor(Number(reserveLimit));
+  const limit = Number.isFinite(parsedLimit) ? Math.max(0, parsedLimit) : DEFAULT_RESERVE_VULNS;
+  const selectedIds = new Set(
+    selected.filter((item) => item?.id != null).map((item) => String(item.id)),
+  );
+  const selectedHashes = new Set(selected.flatMap((item) => vulnHashes(item)));
+  const reserveRefs = new Set();
+  const reserveIds = new Set();
+  const reserveHashes = new Set();
+  const reserves = [];
+  if (limit > 0) {
+    for (const item of items) {
+      if (chosen.has(item) || reserveRefs.has(item)) continue;
+      const hashes = vulnHashes(item);
+      if (hashes.some((hash) => selectedHashes.has(hash) || reserveHashes.has(hash))) continue;
+      const id = item?.id == null ? null : String(item.id);
+      if (id !== null && (selectedIds.has(id) || reserveIds.has(id))) continue;
+      reserves.push(item);
+      reserveRefs.add(item);
+      if (id !== null) reserveIds.add(id);
+      for (const hash of hashes) reserveHashes.add(hash);
+      if (reserves.length >= limit) break;
+    }
+  }
   return {
-    selected: items.filter((item) => chosen.has(item)),
+    selected,
     aiCount: aiTake.length,
     nonAiCount: nonAiTake.length,
+    reserves,
   };
 }
 
@@ -1724,6 +1762,7 @@ export async function runCollect({
   const filtered = filterNewVulns(sortedQualified, state, { compare: compareVulns });
   const selection = selectFinalVulns(filtered.items);
   const selected = selection.selected;
+  const reserves = selection.reserves || [];
 
   if (selected.length === 0) {
     if (qualified.length === 0) {
@@ -1762,7 +1801,7 @@ export async function runCollect({
     aiRelated: selection.aiCount,
     nonAi: selection.nonAiCount,
   };
-  const raw = { schemaVersion: 1, meta, vulns: selected };
+  const raw = { schemaVersion: 1, meta, vulns: selected, reserves };
   const rawDir = path.join(root, 'raw', resolvedReportDate);
   const rawPath = path.join(rawDir, 'vulns.json');
   const markdownPath = path.join(rawDir, 'vulns.md');

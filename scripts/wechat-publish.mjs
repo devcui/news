@@ -12,6 +12,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { renderMarkdownToWechat } from '@rbbtsn0w/wechat-markdown';
 
 export const MAX_CONTENT_CHARS = 20000;
 export const DEFAULT_MAX_HTML_CHARS = 18000;
@@ -26,6 +27,13 @@ const DEFAULT_BRANCH = 'main';
 const WECHAT_API_BASE = 'https://api.weixin.qq.com';
 const WECHAT_API_HOST = 'api.weixin.qq.com';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WECHAT_RENDER_OPTIONS = Object.freeze({
+  theme: 'tech',
+  footnoteLinks: true,
+  macCodeBlock: false,
+  tableScroller: true,
+});
+const TOP_LEVEL_UNIT_RE = /^(?:#{1,6}\s|V\d+\.\s|\d+\.\s+\[)/;
 
 const ROOT_STYLE =
   "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;font-size:16px;line-height:1.75;color:#333333;letter-spacing:0.5px;word-wrap:break-word;";
@@ -1282,6 +1290,142 @@ export function buildWechatArticles(markdown, options = {}) {
   return articles;
 }
 
+function splitReportMarkdownIntoUnits(markdown) {
+  const lines = String(markdown)
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n');
+  const units = [];
+  let current = [];
+  let inFence = false;
+  const flush = () => {
+    const value = current.join('\n').trim();
+    if (value) units.push(value);
+    current = [];
+  };
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    const isTopLevelUnit = !inFence && TOP_LEVEL_UNIT_RE.test(line);
+    if (isTopLevelUnit && current.some((item) => item.trim())) flush();
+    current.push(line);
+  }
+  flush();
+  return units;
+}
+
+function escapeTopLevelNumberedMarkers(markdown) {
+  // The third-party renderer drops ordered-list start numbers. Escaping only
+  // top-level report item markers keeps literal numbering across article splits
+  // while leaving nested GitHub/list formatting untouched.
+  return markdown.replace(/^(\d+)\.\s+\[/gm, '$1\\. [');
+}
+
+function splitOversizedUnit(unit, maxPieceChars = 1400) {
+  const lines = String(unit).split('\n');
+  if (lines.length <= 1) return [];
+  const pieces = [];
+  let current = [];
+  let size = 0;
+  for (const line of lines) {
+    const lineSize = line.length + 1;
+    if (current.length > 0 && size + lineSize > maxPieceChars) {
+      pieces.push(current.join('\n'));
+      current = [];
+      size = 0;
+    }
+    current.push(line);
+    size += lineSize;
+  }
+  if (current.length > 0) pieces.push(current.join('\n'));
+  return pieces.length > 1 ? pieces : [];
+}
+
+/**
+ * Build WeChat article objects using the third-party Markdown-to-WeChat
+ * renderer. Rendering happens per report unit so long reports can be split
+ * without dropping content or resetting visible top-level numbering.
+ */
+export async function buildWechatArticlesWithRenderer(markdown, options = {}) {
+  if (typeof markdown !== 'string') throw new TypeError('markdown 必须是字符串。');
+  const {
+    date,
+    reportUrl = isValidDateString(date) ? defaultReportUrl(date) : undefined,
+    author = DEFAULT_AUTHOR,
+    maxHtmlChars = DEFAULT_MAX_HTML_CHARS,
+  } = options;
+  if (!isValidDateString(date)) {
+    throw new TypeError('date 必须是有效的 YYYY-MM-DD 日期字符串。');
+  }
+  validateReportUrl(reportUrl);
+  if (!Number.isInteger(maxHtmlChars) || maxHtmlChars < 200 || maxHtmlChars >= MAX_CONTENT_CHARS) {
+    throw new RangeError(
+      `maxHtmlChars 必须是 200–19999 之间的整数（微信要求单篇正文少于 ${MAX_CONTENT_CHARS} 字符）。`,
+    );
+  }
+  const units = splitReportMarkdownIntoUnits(markdown);
+  if (units.length === 0) throw new Error('报告为空，无法生成公众号文章。');
+
+  const renderUnits = async (unitList) => {
+    const combined = unitList.map(escapeTopLevelNumberedMarkers).join('\n\n');
+    const rendered = await renderMarkdownToWechat(combined, WECHAT_RENDER_OPTIONS);
+    if (!rendered || typeof rendered.html !== 'string' || !rendered.html.trim()) {
+      throw new Error('第三方 Markdown 排版库未返回有效 HTML。');
+    }
+    return wrapRoot(rendered.html);
+  };
+  const chunks = [];
+  let current = [];
+  const appendUnit = async (unit) => {
+    const candidate = [...current, unit];
+    const candidateHtml = await renderUnits(candidate);
+    if (candidateHtml.length < maxHtmlChars && candidateHtml.length < MAX_CONTENT_CHARS) {
+      current.push(unit);
+      return;
+    }
+    if (current.length > 0) {
+      chunks.push(await renderUnits(current));
+      current = [];
+    }
+    const singleHtml = await renderUnits([unit]);
+    if (singleHtml.length < maxHtmlChars && singleHtml.length < MAX_CONTENT_CHARS) {
+      current = [unit];
+      return;
+    }
+    const pieces = splitOversizedUnit(unit);
+    if (pieces.length === 0) {
+      throw new Error('单个内容块过大，无法在保持 Markdown 结构的情况下拆入微信单篇上限。');
+    }
+    for (const piece of pieces) await appendUnit(piece);
+  };
+  for (const unit of units) await appendUnit(unit);
+  if (current.length > 0) chunks.push(await renderUnits(current));
+
+  const normalizedAuthor = normalizeAuthor(author);
+  const articles = chunks.map((content, chunkIndex) => {
+    if (content.length >= maxHtmlChars || content.length >= MAX_CONTENT_CHARS) {
+      throw new Error('内部错误：拆分后单篇 HTML 字符数仍超过上限。');
+    }
+    const plainText = htmlToPlainText(content);
+    return {
+      title: buildPartTitle(date, chunkIndex + 1, chunks.length),
+      author: normalizedAuthor,
+      digest: truncateForWechat(
+        buildDigest({
+          date,
+          index: chunkIndex + 1,
+          total: chunks.length,
+          plainText,
+        }),
+        120,
+      ),
+      content,
+      content_source_url: reportUrl,
+    };
+  });
+  validateArticles(articles);
+  return articles;
+}
+
 /** Split articles into WeChat draft batches (each batch has at most 8 articles). */
 export function batchArticles(articles, maxPerDraft = MAX_ARTICLES_PER_DRAFT) {
   if (!Array.isArray(articles)) throw new TypeError('articles 必须是数组。');
@@ -1960,12 +2104,139 @@ export async function publishWechatArticles(options = {}) {
   };
 }
 
+/**
+ * Save articles to the WeChat Official Account draft box only. This flow never
+ * calls freepublish/submit and never publishes anything; the account owner
+ * reviews and publishes the drafts manually.
+ */
+export async function publishWechatDrafts(options = {}) {
+  const {
+    articles,
+    appId,
+    appSecret,
+    coverPath,
+    direct = false,
+    proxyUrl = DEFAULT_WECHAT_PROXY_URL,
+    fetchImpl = globalThis.fetch,
+    log = () => {},
+    timeoutMs = 30000,
+  } = options;
+  validateArticles(articles);
+  if (typeof appId !== 'string' || !appId.trim()) {
+    throw new WechatError('缺少环境变量 WECHAT_APP_ID（请配置 GitHub Actions Secret）。');
+  }
+  if (typeof appSecret !== 'string' || !appSecret.trim()) {
+    throw new WechatError('缺少环境变量 WECHAT_APP_SECRET（请配置 GitHub Actions Secret）。');
+  }
+  if (typeof coverPath !== 'string' || !coverPath.trim()) {
+    throw new WechatError('缺少封面图片路径（默认应为 assets/wechat-cover.jpg）。');
+  }
+  if (typeof fetchImpl !== 'function') {
+    throw new WechatError('当前运行环境没有可用的 fetch，请使用 Node.js 18 或更高版本。');
+  }
+  const useDirect = direct === true;
+  const normalizedProxyUrl = useDirect ? null : normalizeProxyUrl(proxyUrl);
+  const normalizedAppId = appId.trim();
+  const normalizedAppSecret = appSecret.trim();
+  const secrets = [normalizedAppId, normalizedAppSecret].filter(Boolean);
+  const safeLog = (message) => {
+    if (typeof log === 'function') log(redactSensitive(message, secrets));
+  };
+  safeLog(
+    useDirect
+      ? '使用直连微信 API 模式（已显式设置 WECHAT_DIRECT=1 或 direct:true，绕过代理）。'
+      : '使用微信代理转发模式（WECHAT_PROXY_URL 或默认已部署 Worker）。',
+  );
+  let coverBuffer;
+  try {
+    const coverStat = await fs.stat(coverPath);
+    if (!coverStat.isFile()) throw new Error('不是普通文件');
+    if (coverStat.size <= 0) throw new Error('文件为空');
+    if (coverStat.size >= 2 * 1024 * 1024) throw new Error('文件达到或超过 2MB');
+    coverBuffer = await fs.readFile(coverPath);
+  } catch (error) {
+    throw new WechatError(
+      `无法读取封面图片 ${coverPath}：${error instanceof Error ? error.message : String(error)}。请确认 assets/wechat-cover.jpg 存在且小于 2MB。`,
+    );
+  }
+
+  const batches = batchArticles(articles, MAX_ARTICLES_PER_DRAFT);
+  const results = [];
+  let token = '';
+  try {
+    token = await fetchStableToken({
+      appId: normalizedAppId,
+      appSecret: normalizedAppSecret,
+      direct: useDirect,
+      proxyUrl: normalizedProxyUrl,
+      fetchImpl,
+      timeoutMs,
+      secrets,
+      log: safeLog,
+    });
+    secrets.push(token);
+    const coverMediaId = await uploadCover({
+      coverBuffer,
+      coverPath,
+      token,
+      direct: useDirect,
+      proxyUrl: normalizedProxyUrl,
+      fetchImpl,
+      timeoutMs,
+      secrets,
+      log: safeLog,
+    });
+    for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
+      const batch = batches[batchIndex];
+      const batchNumber = batchIndex + 1;
+      const payload = buildDraftPayload(batch, { thumbMediaId: coverMediaId });
+      safeLog(`正在保存草稿（第 ${batchNumber}/${batches.length} 批，共 ${batch.length} 篇）…`);
+      const draftData = await forwardWechatRequest({
+        step: `创建草稿（draft/add，第 ${batchNumber} 批）`,
+        url: `${WECHAT_API_BASE}/cgi-bin/draft/add?access_token=${encodeURIComponent(token)}`,
+        method: 'POST',
+        data: payload,
+        direct: useDirect,
+        proxyUrl: normalizedProxyUrl,
+        fetchImpl,
+        timeoutMs,
+        secrets,
+      });
+      if (typeof draftData.media_id !== 'string' || !draftData.media_id) {
+        throw new WechatError(`创建草稿失败：第 ${batchNumber} 批响应缺少 media_id。`);
+      }
+      safeLog(`草稿已保存（media_id=${draftData.media_id}）。`);
+      results.push({
+        batchIndex: batchNumber,
+        articleCount: batch.length,
+        draftMediaId: draftData.media_id,
+        articleTitles: batch.map((article) => article.title),
+      });
+    }
+  } catch (error) {
+    let message = redactSensitive(error instanceof Error ? error.message : String(error), secrets);
+    if (results.length > 0) {
+      message = `前 ${results.length}/${batches.length} 批草稿已保存，后续批次失败。${message}`;
+    }
+    const wrapped = new WechatError(message, {
+      code: error instanceof WechatError ? error.code : null,
+      transient: error instanceof WechatError ? error.transient : false,
+    });
+    if (results.length > 0) wrapped.partialResults = results;
+    throw wrapped;
+  }
+  safeLog(`草稿保存完成：共 ${articles.length} 篇，${batches.length} 个批次；未执行发布。`);
+  return { articleCount: articles.length, batchCount: batches.length, results };
+}
+
 const CLI_USAGE = `用法：node scripts/wechat-publish.mjs [选项]
 
 选项：
   --report <path>            指定已审计的 Markdown 报告；默认按 REPORT_DATE（或当天北京时间）
                              读取 reports/YYYY-MM/YYYY_MM_DD.md
   --dry-run                  不上传、不调用任何微信接口；把拆分后的 HTML 写入 .tmp/wechat-dry-run/
+  --draft-only               只保存到公众号草稿箱，由人工检查后在后台发布（默认）
+  --publish                  显式执行完整发布流程（提交发布并轮询结果，不推荐）
   --poll-attempts <n>        发布状态最多轮询次数（默认 ${DEFAULT_POLL_ATTEMPTS}）
   --poll-interval-ms <ms>    轮询间隔毫秒（默认 ${DEFAULT_POLL_INTERVAL_MS}）
   --author <name>            作者署名（默认 ${DEFAULT_AUTHOR}，最多 16 字）
@@ -1974,7 +2245,8 @@ const CLI_USAGE = `用法：node scripts/wechat-publish.mjs [选项]
   --cover <path>             封面图片（默认 assets/wechat-cover.jpg）
   -h, --help                 显示帮助
 
-环境变量（仅真实发布需要，不要把值写入日志或提交到仓库）：
+默认只把已审计报告排版后保存到公众号草稿箱，不自动发布；确实需要自动发布时请显式加 --publish。
+环境变量（仅真实上传需要，不要把值写入日志或提交到仓库）：
   WECHAT_APP_ID
   WECHAT_APP_SECRET
   WECHAT_PROXY_URL           微信代理地址（默认 ${DEFAULT_WECHAT_PROXY_URL}；可在
@@ -1986,6 +2258,7 @@ const CLI_USAGE = `用法：node scripts/wechat-publish.mjs [选项]
 function parseCliArgs(argv) {
   const options = {
     dryRun: false,
+    publish: false,
     help: false,
     report: null,
     date: null,
@@ -2012,6 +2285,14 @@ function parseCliArgs(argv) {
     const raw = argv[i];
     if (raw === '--dry-run') {
       options.dryRun = true;
+      continue;
+    }
+    if (raw === '--draft-only') {
+      options.publish = false;
+      continue;
+    }
+    if (raw === '--publish') {
+      options.publish = true;
       continue;
     }
     if (raw === '--help' || raw === '-h') {
@@ -2182,7 +2463,7 @@ export async function runCli(argv = process.argv.slice(2), runtime = {}) {
       );
     }
 
-    const articles = buildWechatArticles(markdown, {
+    const articles = await buildWechatArticlesWithRenderer(markdown, {
       date,
       reportUrl,
       author: options.author,
@@ -2226,35 +2507,53 @@ export async function runCli(argv = process.argv.slice(2), runtime = {}) {
           `${index + 1}. ${articles[index].title}｜HTML 字符数：${articles[index].content.length}｜摘要字数：${charLength(articles[index].digest)}｜文件：${files[index]}`,
         );
       }
-      writeOut('未调用任何微信接口，未上传封面；请检查 .tmp/wechat-dry-run/ 后再移除 --dry-run 正式运行。');
+      writeOut('未调用任何微信接口，未上传封面；请检查 .tmp/wechat-dry-run/ 后再移除 --dry-run 正式保存到草稿箱。');
       return 0;
     }
 
     const coverPath = options.cover
       ? path.resolve(cwd, options.cover)
       : path.join(REPO_ROOT, 'assets', 'wechat-cover.jpg');
-    const result = await publishWechatArticles({
-      articles,
-      appId,
-      appSecret,
-      coverPath,
-      direct,
-      proxyUrl,
-      fetchImpl: runtime.fetchImpl ?? globalThis.fetch,
-      sleepImpl: runtime.sleepImpl ?? defaultSleep,
-      pollAttempts: options.pollAttempts,
-      pollIntervalMs: options.pollIntervalMs,
-      log: (line) => writeOut(`[wechat] ${line}`),
-    });
-
-    writeOut(`发布完成：共 ${result.articleCount} 篇，${result.batchCount} 个批次。`);
-    for (const item of result.results) {
-      writeOut(
-        `批次 ${item.batchIndex}：${item.articleCount} 篇，publish_id=${item.publishId}${
-          item.articleId ? `，article_id=${item.articleId}` : ''
-        }`,
-      );
-      for (const url of item.articleUrls) writeOut(`  ${url}`);
+    if (options.publish) {
+      const result = await publishWechatArticles({
+        articles,
+        appId,
+        appSecret,
+        coverPath,
+        direct,
+        proxyUrl,
+        fetchImpl: runtime.fetchImpl ?? globalThis.fetch,
+        sleepImpl: runtime.sleepImpl ?? defaultSleep,
+        pollAttempts: options.pollAttempts,
+        pollIntervalMs: options.pollIntervalMs,
+        log: (line) => writeOut(`[wechat] ${line}`),
+      });
+      writeOut(`发布完成：共 ${result.articleCount} 篇，${result.batchCount} 个批次。`);
+      for (const item of result.results) {
+        writeOut(
+          `批次 ${item.batchIndex}：${item.articleCount} 篇，publish_id=${item.publishId}${
+            item.articleId ? `，article_id=${item.articleId}` : ''
+          }`,
+        );
+        for (const url of item.articleUrls) writeOut(`  ${url}`);
+      }
+    } else {
+      const result = await publishWechatDrafts({
+        articles,
+        appId,
+        appSecret,
+        coverPath,
+        direct,
+        proxyUrl,
+        fetchImpl: runtime.fetchImpl ?? globalThis.fetch,
+        log: (line) => writeOut(`[wechat] ${line}`),
+      });
+      writeOut(`草稿已保存到公众号草稿箱：共 ${result.articleCount} 篇，${result.batchCount} 个批次；未自动发布，请在后台检查后手动发布。`);
+      for (const item of result.results) {
+        writeOut(
+          `批次 ${item.batchIndex}：${item.articleCount} 篇，草稿 media_id=${item.draftMediaId}，标题：${item.articleTitles.join(' / ')}`,
+        );
+      }
     }
     return 0;
   } catch (error) {

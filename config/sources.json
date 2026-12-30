@@ -379,6 +379,8 @@
     "arxiv": 12,
     "targetTotal": 100,
     "paperPoolTarget": 99,
+    "reserveFrontier": 30,
+    "reservePapers": 30,
     "cclankTimeoutMs": 75000,
     "rssTimeoutMs": 60000,
     "readabilityConcurrency": 6,

@@ -7,9 +7,11 @@
  *   vulns.json { meta: { reportDate, targetN }, vulns[] }
  *   report    YYYY_MM_DD.md
  *
- * The validator checks structure, bounded main-item counts (raw.meta.targetN is
- * an upper bound, not an exact quota), provenance of every link, GitHub bundle
- * integrity, writing-depth floors, and vulnerability fields/enums. It does not
+ * The validator checks structure, main-item completeness (raw.meta.targetN is
+ * the number of items the collector preselected and the report must include
+ * every one of them, bounded by available material capacity), provenance of
+ * every link, GitHub bundle integrity, writing-depth floors, and vulnerability
+ * fields/enums. It does not
  * judge editorial taste, importance ranking or factual nuance; those remain
  * prompt rules and human review.
  */
@@ -1046,7 +1048,7 @@ export function validateReport(reportText, options = {}) {
   if (targetN !== null) {
     if (mainEntries.length > targetN) {
       errors.push(
-        `主清单条目数不得超过 raw.meta.targetN=${targetN} 条（targetN 为条数上限，不是必须写满的配额），当前实际为 ${mainEntries.length} 条`,
+        `主清单条目数不得超过 raw.meta.targetN=${targetN} 条，当前实际为 ${mainEntries.length} 条；不得重复、拆分或自行增加条目`,
       );
     }
     const capacity = rawFrontier.length + rawPapers.length + (bundle ? 1 : 0);
@@ -1054,6 +1056,14 @@ export function validateReport(reportText, options = {}) {
       warnings.push(
         `raw.meta.targetN=${targetN} 大于可用主材料容量 ${capacity}（frontier ${rawFrontier.length} + papers ${rawPapers.length} + GitHub 合集 ${bundle ? 1 : 0}），请检查采集层`,
       );
+    }
+    if (targetN <= MAX_MAIN_ITEMS) {
+      const expectedMain = Math.min(targetN, capacity);
+      if (mainEntries.length !== expectedMain) {
+        errors.push(
+          `主清单必须写满程序按权重预选的全部 ${expectedMain} 条（raw.meta.targetN=${targetN}，可用候选容量=${capacity}），当前实际为 ${mainEntries.length} 条；候选池够时主体条数应为 targetN，池子不足时最多写实际可用候选数，不允许再自行跳过、删减或合并预选条目`,
+        );
+      }
     }
   }
   if (mainEntries.length < MAX_MAIN_ITEMS) {

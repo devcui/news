@@ -69,14 +69,14 @@ const vulns = {
 const adapterSkill = '---\nname: ai-news-daily\ndescription: test\n---\n# 规则\n只输出中文。';
 const sepiaSkill = '---\nname: sepia\ndescription: test\n---\n# 风格\n用短句。';
 
-test('主清单提示包含动态条数上限、跳过不足候选、候选与 GitHub 聚合规则', () => {
+test('主清单提示要求写满程序预选的全部条数，不允许跳过或自行筛选', () => {
   const prompt = buildMainPrompt({ date: '2026-12-30', raw, adapterSkill, sepiaSkill });
-  assert.match(prompt, /材料已由程序按权重全局选出，最多 3 条候选/);
+  assert.match(prompt, /材料已由程序按权重全局选出，共 3 条，全部属于本次主清单必须逐条写入/);
   assert.match(prompt, /frontier 候选 1 条、论文候选 1 条、GitHub 聚合条目 1 条（内含 1 个项目）/);
-  assert.match(prompt, /候选池不足 100 条，本次条数上限为 3 条/);
-  assert.match(prompt, /targetN 是主清单条数上限，不是必须写满的配额/);
-  assert.match(prompt, /输出连续编号 1\.\.M 的主条目（M 可以小于 targetN，M≤3 且 M≤100）/);
-  assert.match(prompt, /材料不足、无法写出合格正文或信息不完整的候选应直接跳过/);
+  assert.match(prompt, /候选池不足 100 条，本次按实际收录 3 条/);
+  assert.match(prompt, /本次必须写满全部 3 条/);
+  assert.match(prompt, /输出连续编号 1\.\.3 的主条目，恰好 3 条、一条不能少/);
+  assert.match(prompt, /不得自行删减、跳过、合并或改成更少条数/);
   assert.match(prompt, /测试新闻标题/);
   assert.match(prompt, /Test Paper/);
   assert.match(prompt, /acme\/tool/);
@@ -84,18 +84,19 @@ test('主清单提示包含动态条数上限、跳过不足候选、候选与 G
   assert.match(prompt, /每条写 2–5 句（约 100–220 个汉字）/);
   assert.match(prompt, /至少包含 2 个来自材料的具体事实细节/);
   assert.match(prompt, /并说明为什么重要\/影响谁/);
-  assert.match(prompt, /材料池共有 1 篇候选。论文入选几篇由 raw 决定，目标是把选中的材料写好，不设固定篇数、配额或最低要求/);
-  assert.match(prompt, /信息不足或质量不足的论文可以跳过/);
+  assert.match(prompt, /材料池共有 1 篇候选，全部必须写进主清单，论文入选 R=1 篇/);
+  assert.match(prompt, /不得跳过任何一篇/);
   assert.match(prompt, /讲清四点：是什么、核心设计\/技术路线或与其他项目的差异、为什么火\/值得看（热度依据）、适合谁/);
   assert.match(prompt, /约 70–140 个汉字/);
-  assert.match(prompt, /frontier 入选 X 条（候选 F 条）、论文入选 R 篇（候选 P 篇）、GitHub Top G 计 1 条（含 G 个项目）/);
-  assert.match(prompt, /若 M<100（无论 raw\.meta\.targetN 是多少），必须在本行明确写出“候选不足”或“部分材料信息不足，按实际收录 M 条，未凑数”/);
-  assert.match(prompt, /主清单条数上限：3（候选材料共 3 条；实际可少写，信息不足的候选可跳过）/);
-  assert.match(prompt, /1\.\.M（M≤3，可跳过信息不足的候选）/);
+  assert.match(prompt, /主清单共 3 条；frontier 入选 1 条（候选 1 条）、论文入选 1 篇（候选 1 篇）、GitHub Top 1 计 1 条（含 1 个项目）/);
+  assert.match(prompt, /本次不足 100 条只能因为候选池只有 3 条，须写“候选池共 3 条，不足 100 按实际收录 3 条，未凑数”/);
+  assert.match(prompt, /主清单条数：3（必须写满全部 3 条，一条不能少；候选材料共 3 条）/);
+  assert.match(prompt, /连续编号 1\.\.3 且必须写满 3 条的主清单/);
   assert.doesNotMatch(prompt, /能一句话说清就不写两句/);
+  assert.doesNotMatch(prompt, /M 可以小于 targetN|可跳过信息不足的候选|部分材料信息不足，按实际收录/);
   assert.doesNotMatch(
     prompt,
-    /至少保留|不得低于|占比提高到|min\(40|min\(20|本次至少|达到 40 篇|论文下限|精确条数|不能增删|恰好 3 条/,
+    /至少保留|不得低于|占比提高到|min\(40|min\(20|本次至少|达到 40 篇|论文下限/,
   );
   assert.match(prompt, /只输出中文/);
   assert.match(prompt, /用短句/);
@@ -131,7 +132,7 @@ test('摘要上限常量精确生效，长材料按新上限裁剪', () => {
   assert.ok(!vulnPrompt.includes('E'.repeat(2601)));
 });
 
-test('论文不设固定篇数/配额：候选很多也不写最低要求，强调只写能写好的', () => {
+test('论文不设固定篇数/配额：采集层选中的论文全部必须写，不得再筛选', () => {
   const manyPapers = JSON.parse(JSON.stringify(raw));
   manyPapers.meta.targetN = 45;
   manyPapers.frontier = [];
@@ -143,22 +144,22 @@ test('论文不设固定篇数/配额：候选很多也不写最低要求，强�
     authors: ['Author'],
   }));
   const prompt = buildMainPrompt({ date: '2026-12-30', raw: manyPapers, adapterSkill, sepiaSkill: '' });
-  assert.match(prompt, /材料池共有 45 篇候选。论文入选几篇由 raw 决定/);
+  assert.match(prompt, /材料池共有 45 篇候选，全部必须写进主清单，论文入选 R=45 篇/);
   assert.match(prompt, /不设固定篇数、配额或最低要求/);
-  assert.match(prompt, /信息不足或质量不足的论文可以跳过/);
-  assert.match(prompt, /M≤45 且 M≤100/);
-  assert.doesNotMatch(prompt, /min\(40|至少保留|不得低于|至少 40 篇|40 篇|占比/);
+  assert.match(prompt, /不得跳过任何一篇/);
+  assert.match(prompt, /必须写满全部 45 条/);
+  assert.doesNotMatch(prompt, /min\(40|至少保留|不得低于|至少 40 篇|40 篇/);
 });
 
-test('targetN=100 但候选很少时：以 100 为上限、允许少写并写实际数量', () => {
+test('targetN=100 但候选只有 3 条时：写满实际 3 条，不凑 100', () => {
   const sparse = JSON.parse(JSON.stringify(raw));
   sparse.meta.targetN = 100;
   const prompt = buildMainPrompt({ date: '2026-12-30', raw: sparse, adapterSkill, sepiaSkill: '' });
-  assert.match(prompt, /材料已由程序按权重全局选出，最多 100 条候选/);
-  assert.match(prompt, /M≤100/);
-  assert.match(prompt, /候选材料共 3 条；实际可少写/);
-  assert.match(prompt, /若 M<100（无论 raw\.meta\.targetN 是多少）/);
-  assert.doesNotMatch(prompt, /恰好 100 条|必须写满 100 条|本次至少保留/);
+  assert.match(prompt, /材料已由程序按权重全局选出，共 3 条/);
+  assert.match(prompt, /主清单条数：3（必须写满全部 3 条/);
+  assert.match(prompt, /候选池共 3 条，不足 100 按实际收录 3 条，未凑数/);
+  assert.match(prompt, /M 必须等于你的编号条目数且必须等于 3/);
+  assert.doesNotMatch(prompt, /自行凑到 100|凑满 100 条|恰好 100 条/);
 });
 
 test('主清单提示在缺少 sepia 时不追加其规则', () => {

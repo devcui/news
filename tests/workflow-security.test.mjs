@@ -75,15 +75,18 @@ test('发布 artifact 不携带 raw 调试材料，写 token 只出现在最终�
   assert.deepEqual(allSecrets.sort(), ['DSH_TOKEN', 'DSH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_TOKEN', 'GITHUB_TOKEN', 'NVD_API_KEY'].sort());
 });
 
-test('公众号步骤只在审计通过的构建成功且发布后运行，密钥只注入该步骤', () => {
+test('公众号草稿步骤只在审计通过的构建成功且发布后运行，密钥只注入该步骤', () => {
   const { build, wechat } = jobs();
   assert.match(wechat, /needs: \[build, publish\]/);
   assert.match(wechat, /needs\.build\.result == 'success' && needs\.publish\.result == 'success' && needs\.build\.outputs\.exists != 'true'/);
   assert.match(wechat, /name: publish-bundle/);
-  const publishStep = step(wechat, 'Publish audited report to WeChat official account');
+  const installStep = step(wechat, 'Install Node dependencies');
+  assert.match(installStep, /run: npm ci/);
+  assert.ok(wechat.indexOf('      - name: Install Node dependencies\n') < wechat.indexOf('      - name: Save audited report to WeChat draft box\n'), '公众号任务须先安装排版依赖再调用发布脚本');
+  const publishStep = step(wechat, 'Save audited report to WeChat draft box');
   assert.match(publishStep, /WECHAT_APP_ID: \$\{\{ secrets\.APPID \}\}/);
   assert.match(publishStep, /WECHAT_APP_SECRET: \$\{\{ secrets\.APPSECRET \}\}/);
-  assert.match(publishStep, /node scripts\/wechat-publish\.mjs --report "\$REPORT_FILE"/);
+  assert.match(publishStep, /node scripts\/wechat-publish\.mjs --draft-only --report "\$REPORT_FILE"/);
   assert.doesNotMatch(publishStep, /GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY/);
   const runPart = publishStep.slice(publishStep.indexOf('        run:'));
   assert.doesNotMatch(runPart, /\$\{\{\s*secrets\./);

@@ -28,6 +28,7 @@
   "dependencies": {
     "@deepseek-ai/dsh": "0.4.0-rc.2",
     "@mozilla/readability": "^0.6.0",
+    "@rbbtsn0w/wechat-markdown": "^2.1.4",
     "cheerio": "^1.2.0",
     "fast-xml-parser": "^5.12.2",
     "linkedom": "^0.18.15"

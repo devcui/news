@@ -5,8 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   buildAuditPrompt,
+  buildRepairPrompt,
+  extractRepairedMarkdown,
+  findZeroToleranceHits,
   formatAuditMarkdown,
   loadLexiconEntries,
+  mergeUsedReserves,
   parseAuditResponse,
   scanReportForLexicon,
 } from '../scripts/audit.mjs';
@@ -142,4 +146,101 @@ test('formatAuditMarkdown 输出结论、词库统计和问题项', () => {
   assert.match(md, /行号：3/);
   assert.match(md, /原文：原文/);
   assert.match(md, /测试分类/);
+});
+
+test('同义零容忍词与配置词会生成逐行 P0 扫描结果', () => {
+  const report = '# 日报\n1. 正常内容\n2. 一篇讨论杀人案的报道\n3. 提到未配置的词';
+  const findings = findZeroToleranceHits(report, ['杀人', '未配置的词']);
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((item) => item.line), [3, 4]);
+  assert.equal(findings[0].severity, 'P0');
+  assert.match(findings[1].reason, /未配置的词/);
+});
+
+test('严格审计提示词把配置中的词列为零容忍并禁止语境豁免', () => {
+  const prompt = buildAuditPrompt({
+    date: '2026-12-31',
+    report: '# 日报\n1. 正常',
+    skillFiles: [{ name: 'L1.md', content: '规则' }],
+    lexiconHits: { termsScanned: 1, uniqueTerms: 0, totalOccurrences: 0, truncated: false, hits: [] },
+    config: { zeroToleranceTerms: ['测试禁词', '另一词'] },
+  });
+  assert.match(prompt, /测试禁词、另一词/);
+  assert.match(prompt, /无论是否客观报道/);
+  assert.match(prompt, /一律判 block/);
+});
+
+test('整改提示词要求完整修订、保留目标数量并给出备用材料', () => {
+  const prompt = buildRepairPrompt({
+    date: '2026-12-31',
+    report: '# AI 每日简报｜2026-12-31\n1. 待替换条目',
+    audit: { findings: [{ severity: 'P0', category: '严重违规', line: 2, quote: '原句', reason: '不合规' }] },
+    formatSkill: '# 规则\n保持 1..100 连续编号',
+    raw: { meta: { targetN: 100 }, reserves: { frontier: [{ title: '备用新闻', url: 'https://example.com/reserve-news', summary: '备用摘要内容' }], papers: [] } },
+    vulns: { meta: { targetN: 50 }, reserves: [{ title: '备用漏洞', url: 'https://example.com/reserve-vuln', summary: '备用漏洞描述', cveId: 'CVE-2026-9999' }] },
+    config: { zeroToleranceTerms: ['测试禁词'] },
+  });
+  assert.match(prompt, /完整、可直接发布的修订版/);
+  assert.match(prompt, /主清单必须恰好 100 条/);
+  assert.match(prompt, /漏洞清单必须恰好 50 条/);
+  assert.match(prompt, /全文唯一允许的二级标题是“## 漏洞情报”/);
+  assert.doesNotMatch(prompt, /今日速览、AI 前沿动态/);
+  assert.match(prompt, /内部 0 个子项目/);
+  assert.match(prompt, /备用新闻/);
+  assert.match(prompt, /CVE-2026-9999/);
+  assert.match(prompt, /测试禁词/);
+});
+
+test('extractRepairedMarkdown 提取纯 Markdown 并校验日期标题', () => {
+  assert.equal(
+    extractRepairedMarkdown('\uFEFF# AI 每日简报｜2026-12-31\n\n1. 内容\n', '2026-12-31'),
+    '# AI 每日简报｜2026-12-31\n\n1. 内容\n',
+  );
+  assert.equal(
+    extractRepairedMarkdown('```markdown\n# AI 每日简报｜2026-12-31\n\n1. 内容\n```', '2026-12-31'),
+    '# AI 每日简报｜2026-12-31\n\n1. 内容\n',
+  );
+  assert.throws(() => extractRepairedMarkdown('前言\n# AI 每日简报｜2026-12-30\n1. 内容', '2026-12-31'), /开头/);
+});
+
+test('mergeUsedReserves 只把报告中实际使用的备用候选移入正式列表', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-reserves-'));
+  const date = '2026-12-31';
+  const rawDir = path.join(root, 'raw', date);
+  await fs.mkdir(rawDir, { recursive: true });
+  const raw = {
+    frontier: [{ title: '已入选新闻', url: 'https://example.com/used' }],
+    papers: [],
+    reserves: {
+      frontier: [
+        { title: '备用新闻', url: 'https://example.com/reserve-news?utm_source=x' },
+        { title: '未用备用', url: 'https://example.com/unused' },
+      ],
+      papers: [{ title: '备用论文', url: 'https://arxiv.org/abs/9999.00001' }],
+    },
+  };
+  const vulns = {
+    vulns: [{ title: '原漏洞', url: 'https://nvd.nist.gov/vuln/detail/CVE-2026-0001' }],
+    reserves: [
+      { title: '备用漏洞', url: 'https://nvd.nist.gov/vuln/detail/CVE-2026-0002' },
+      { title: '未用漏洞', url: 'https://nvd.nist.gov/vuln/detail/CVE-2026-0003' },
+    ],
+  };
+  await fs.writeFile(path.join(rawDir, 'raw.json'), JSON.stringify(raw), 'utf8');
+  await fs.writeFile(path.join(rawDir, 'vulns.json'), JSON.stringify(vulns), 'utf8');
+  const reportText = [
+    '1. [新闻](https://example.com/used)',
+    '2. [备用](https://example.com/reserve-news)',
+    '3. [论文](https://arxiv.org/abs/9999.00001)',
+    'V1. [漏洞](https://nvd.nist.gov/vuln/detail/CVE-2026-0002)',
+  ].join('\n');
+  const result = await mergeUsedReserves({ root, date, reportText });
+  assert.deepEqual(result.moved, { frontier: 1, papers: 1, vulns: 1 });
+  assert.deepEqual(result.raw.frontier.map((item) => item.title), ['已入选新闻', '备用新闻']);
+  assert.deepEqual(result.raw.reserves.frontier.map((item) => item.title), ['未用备用']);
+  assert.deepEqual(result.raw.papers.map((item) => item.title), ['备用论文']);
+  assert.deepEqual(result.vulns.vulns.map((item) => item.title), ['原漏洞', '备用漏洞']);
+  assert.deepEqual(result.vulns.reserves.map((item) => item.title), ['未用漏洞']);
+  const savedRaw = JSON.parse(await fs.readFile(path.join(rawDir, 'raw.json'), 'utf8'));
+  assert.equal(savedRaw.frontier.length, 2);
 });

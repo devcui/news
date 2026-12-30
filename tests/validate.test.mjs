@@ -281,7 +281,7 @@ test('合法：GitHub G=13 与 G=0 均可；G=0 时不出现 GitHub 合集', () 
   assert.equal(r0.stats.mainEntries, 4);
 });
 
-test('主清单：条目数不得超过 raw.meta.targetN；少于 targetN 但带不足说明可通过', () => {
+test('主清单：必须写满 raw.meta.targetN（受可用容量限制），不得多写或少写', () => {
   const fewer = buildScenario({
     targetN: 5,
     mainCount: 4,
@@ -290,27 +290,23 @@ test('主清单：条目数不得超过 raw.meta.targetN；少于 targetN 但带
     githubCount: 2,
     vulnCount: 3,
   });
-  const fewerResult = assertValid(fewer);
-  assert.equal(fewerResult.stats.mainEntries, 4);
-  assert.equal(fewerResult.stats.targetN, 5);
-  assert.match(fewer.report, /候选不足 100 条，按实际收录 4 条，未凑数/);
+  expectError(fewer, fewer.report, /主清单必须写满程序按权重预选的全部 5 条.*当前实际为 4 条/);
 
   const tooMany = smallFixture();
   tooMany.raw.meta.targetN = 4;
   expectError(
     tooMany,
     tooMany.report,
-    /主清单条目数不得超过 raw\.meta\.targetN=4 条（targetN 为条数上限，不是必须写满的配额），当前实际为 5 条/,
+    /主清单条目数不得超过 raw\.meta\.targetN=4 条，当前实际为 5 条/,
   );
 
   const overLimit = smallFixture();
   overLimit.raw.meta.targetN = 101;
   const r = expectError(overLimit, overLimit.report, /targetN=101 超过主清单上限 100/);
-  assert.equal(
-    r.errors.some((e) => /主清单条目数必须精确等于/.test(e)),
-    false,
-    '应只按上限判断，不应再要求恰好等于 targetN',
-  );
+  assert.ok(r.errors.some((e) => /targetN=101 超过主清单上限 100/.test(e)));
+
+  const exact = buildScenario({ targetN: 5, frontierCount: 3, paperCount: 2, githubCount: 2, vulnCount: 3 });
+  assertValid(exact);
 });
 
 test('主清单：编号跳号、重复或断号时报错', () => {
@@ -320,7 +316,7 @@ test('主清单：编号跳号、重复或断号时报错', () => {
   expectError(fixture, fixture.report.replace('\n2. [', '\n7. ['), /主清单编号必须从 1 开始连续递增/);
 });
 
-test('论文：不设最低篇数；targetN=100 时 M=99 且论文少于候选仍通过（带不足说明）', () => {
+test('论文：不设固定篇数下限，但主清单总数必须写满 targetN', () => {
   const fixture = buildScenario({
     targetN: 100,
     mainCount: 99,
@@ -330,27 +326,21 @@ test('论文：不设最低篇数；targetN=100 时 M=99 且论文少于候选�
     githubCount: 20,
     vulnCount: 1,
   });
-  const result = assertValid(fixture);
-  assert.equal(result.stats.targetN, 100);
-  assert.equal(result.stats.mainEntries, 99);
-  assert.equal(result.stats.paperEntries, 30);
-  assert.equal(result.stats.paperAvailable, 40);
-  assert.equal(result.stats.paperMinimum, undefined);
-  assert.match(fixture.report, /主清单共精选 99 条/);
-  assert.match(fixture.report, /候选不足 100 条，按实际收录 99 条，未凑数/);
+  expectError(fixture, fixture.report, /主清单必须写满程序按权重预选的全部 100 条.*当前实际为 99 条/);
 
-  const tooFew = buildScenario({
+  const withFewerPapers = buildScenario({
     targetN: 20,
-    mainCount: 12,
-    frontierCount: 20,
+    mainCount: 20,
+    frontierCount: 18,
     paperCount: 5,
-    papersPicked: 3,
+    papersPicked: 2,
     githubCount: 0,
     vulnCount: 1,
   });
-  const fewerResult = assertValid(tooFew);
-  assert.equal(fewerResult.stats.paperEntries, 3);
-  assert.equal(fewerResult.stats.paperAvailable, 5);
+  const result = assertValid(withFewerPapers);
+  assert.equal(result.stats.paperEntries, 2);
+  assert.equal(result.stats.paperAvailable, 5);
+  assert.equal(result.stats.paperMinimum, undefined);
 });
 
 test('论文：实际论文条目数不能超过 raw.papers 候选数（防止同篇材料重复计数）', () => {
@@ -539,7 +529,7 @@ test('引用：主条目链接必须来自 raw；允许 raw 中的第二链接�
   assert.ok(rV.errors.some((e) => /至少需要一个指向 raw\.vulns 原始公告的链接/.test(e)));
 });
 
-test('数据说明：位置/缺失被检查；M<100 须有不足说明，允许在开头或末尾说明', () => {
+test('数据说明：位置/缺失被检查；主清单必须写满 targetN；M<100 须有不足说明', () => {
   const fixture = smallFixture();
   const noMainNote = fixture.report.replace(/\n\n> 数据说明：[^\n]*\n\n## 漏洞情报/, '\n\n## 漏洞情报');
   expectError(fixture, noMainNote, /主清单末尾缺少数据说明/);
@@ -572,6 +562,15 @@ test('数据说明：位置/缺失被检查；M<100 须有不足说明，允许�
 
   const targetN100 = buildScenario({
     targetN: 100,
+    frontierCount: 70,
+    paperCount: 30,
+    githubCount: 20,
+    vulnCount: 1,
+  });
+  assertValid(targetN100);
+
+  const short100 = buildScenario({
+    targetN: 100,
     mainCount: 99,
     frontierCount: 70,
     paperCount: 30,
@@ -579,22 +578,8 @@ test('数据说明：位置/缺失被检查；M<100 须有不足说明，允许�
     githubCount: 20,
     vulnCount: 1,
   });
-  assert.deepEqual(assertValid(targetN100).errors, []);
-  const silentTargetN100 = targetN100.report.replace(/；候选不足 100 条[^。]*。/, '。');
-  expectError(
-    targetN100,
-    silentTargetN100,
-    /主清单实际收录 99 条（少于 100 条）.*须用一句平实说明交代候选不足或部分材料信息不足/,
-  );
+  expectError(short100, short100.report, /主清单必须写满程序按权重预选的全部 100 条.*当前实际为 99 条/);
 
-  const targetN50NoNote = buildScenario({
-    targetN: 50,
-    mainCount: 50,
-    frontierCount: 50,
-    paperCount: 0,
-    githubCount: 0,
-    vulnCount: 0,
-  }).report.replace(/；候选不足 100 条[^。]*。/, '。');
   const targetN50Fixture = buildScenario({
     targetN: 50,
     mainCount: 50,
@@ -603,11 +588,7 @@ test('数据说明：位置/缺失被检查；M<100 须有不足说明，允许�
     githubCount: 0,
     vulnCount: 0,
   });
-  expectError(
-    targetN50Fixture,
-    targetN50NoNote,
-    /主清单实际收录 50 条（少于 100 条）.*须用一句平实说明交代候选不足或部分材料信息不足/,
-  );
+  assertValid(targetN50Fixture);
 });
 
 test('漏洞：缺字段、非法枚举、缺 CVE、编号与数量错误、编造空 raw 都会报错', () => {
@@ -769,18 +750,18 @@ test('CLI：REPORT_FILE 环境变量可覆盖默认路径', () => {
   }
 });
 
-test('SKILL 契约：动态条数上限、无论文配额、深度要求、G 动态、无旧模板', () => {
+test('SKILL 契约：必须写满预选 T 条、不设固定篇数、深度要求、G 动态、无旧模板', () => {
   const skillPath = path.join(REPO_ROOT, '.dsh', 'skills', 'ai-news-daily', 'SKILL.md');
   const skill = fs.readFileSync(skillPath, 'utf8');
   assert.ok(skill.split(/\r?\n/).length <= 180, 'SKILL.md 应不超过 180 行');
   assert.match(skill, /reports\/YYYY-MM\/YYYY_MM_DD\.md/);
-  assert.match(skill, /条数上限/);
-  assert.match(skill, /M\s*≤\s*T/);
-  assert.match(skill, /M\s*<\s*100/);
+  assert.match(skill, /必须恰好 `T` 条/);
+  assert.match(skill, /候选池供应够时采集层会选出 100 条/);
+  assert.match(skill, /T\s*<\s*100/);
   assert.match(skill, /候选不足/);
   assert.match(skill, /部分材料信息不足/);
   assert.match(skill, /不设固定篇数/);
-  assert.match(skill, /直接跳过/);
+  assert.doesNotMatch(skill, /直接跳过|条数上限|M\s*≤\s*T/);
   assert.match(skill, /不设板块配额/);
   assert.match(skill, /GitHub 当日 AI 项目 Top \$?\{?G\}?/);
   assert.match(skill, /## 漏洞情报/);

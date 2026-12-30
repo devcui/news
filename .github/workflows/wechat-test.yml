@@ -1,4 +1,4 @@
-name: WeChat Publish Test
+name: WeChat Draft Test
 
 on:
   workflow_dispatch:
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   wechat:
-    name: Publish an existing report to WeChat (no report generation)
+    name: Save an existing report to WeChat drafts (no report generation)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -70,10 +70,10 @@ jobs:
           echo "report_path=$REPORT_PATH" >> "$GITHUB_OUTPUT"
           echo "WeChat test uses existing report only: $REPORT_PATH"
 
-      - name: Publish existing report to WeChat official account
+      - name: Save existing report to WeChat draft box
         env:
           REPORT_PATH: ${{ steps.report.outputs.report_path }}
           WECHAT_APP_ID: ${{ secrets.APPID }}
           WECHAT_APP_SECRET: ${{ secrets.APPSECRET }}
           WECHAT_PROXY_URL: https://aged-resonance-9dd8.devcui.workers.dev
-        run: node scripts/wechat-publish.mjs --report "$REPORT_PATH"
+        run: node scripts/wechat-publish.mjs --draft-only --report "$REPORT_PATH"

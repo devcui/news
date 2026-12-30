@@ -173,7 +173,8 @@ jobs:
       - name: Audit report content
         if: steps.existing.outputs.exists != 'true'
         run: npm run audit
-        timeout-minutes: 15
+        # Initial audit + up to 2 repair attempts, each may make two DSH calls.
+        timeout-minutes: 60
         env:
           REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
           DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
@@ -311,7 +312,7 @@ jobs:
           exit 1
 
   wechat:
-    name: Publish audited report to WeChat
+    name: Save audited report to WeChat drafts
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [build, publish]
@@ -331,13 +332,17 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Install Node dependencies
+        timeout-minutes: 10
+        run: npm ci
+
       - name: Download audited publish bundle
         uses: actions/download-artifact@v4
         with:
           name: publish-bundle
           path: .
 
-      - name: Publish audited report to WeChat official account
+      - name: Save audited report to WeChat draft box
         timeout-minutes: 10
         env:
           REPORT_DATE: ${{ needs.build.outputs.report_date }}
@@ -345,4 +350,4 @@ jobs:
           WECHAT_APP_ID: ${{ secrets.APPID }}
           WECHAT_APP_SECRET: ${{ secrets.APPSECRET }}
           WECHAT_PROXY_URL: https://aged-resonance-9dd8.devcui.workers.dev
-        run: node scripts/wechat-publish.mjs --report "$REPORT_FILE"
+        run: node scripts/wechat-publish.mjs --draft-only --report "$REPORT_FILE"

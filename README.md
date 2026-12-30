@@ -263,7 +263,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | 自动凭据扫描 | `scripts/lib/child-env.mjs` | 检查令牌和私钥形态（`ghp_`、`github_pat_`、`sk-`、AWS 密钥、`Bearer`、`PRIVATE KEY` 等）以及本次运行环境里已知 Secret 的原文 |
 
 - 词库只提供线索，不是违规判定。以一份历史报告为例，本地词库初筛（未调用模型；该报告发布时尚未经过本审计）中 3650 个词命中 16 个不同词、146 次，多数是“代理”“网络”“政府”“复制”等新闻常见词；把这些命中直接当违规会误伤正常报道。审计模型要结合原文语境逐句判断，只有文本本身宣扬、教唆、煽动、组织违法活动，或构成侮辱谩骂、谣言、色情、暴力血腥、诈骗、赌博、违禁品交易、隐私侵害等违规内容时才判 `block`；合法的客观报道、漏洞通报、事件新闻不能只因普通敏感词或公开人物姓名被拦截。零容忍词是单独的红线，不受这条语境规则豁免。
-- 审计模型按固定格式返回 JSON：`verdict` 为 `pass` 或 `block`，`findings` 是数组，每项含严重级别（`P0`/`P1`/`P2`）、类别、原因、行号（可为空）和原文片段。脚本校验字段、枚举、行号和片段长度；任何 `P0`/`P1`/`P2` finding 都会触发整改，任一轮仍有 finding 就强制判为 `block`；`block` 却没有合法 finding、JSON 解析失败、调用超时或 DSH 返回非零都按失败处理，不会因为模型说“通过”就放行。
+- 审计模型按固定格式返回 JSON：`verdict` 为 `pass` 或 `block`，`findings` 是数组，每项含严重级别（`P0`/`P1`/`P2`）、类别、原因、行号（可为空）和原文片段。脚本校验字段、枚举、行号和片段长度；任何 `P0`/`P1`/`P2` finding 都会触发整改，任一轮仍有 finding 就强制判为 `block`；`block` 却没有合法 finding、JSON 解析失败、调用超时或 DSH 返回非零都按失败处理，不会因为模型说“通过”就放行。唯一例外是模型在审计调用中返回内容安全拒绝（`CONTENT_REFUSED`）：此时不重试，记 `aiAuditStatus="refused"`，保留已完成的结构校验、凭据扫描、零容忍词扫描与词库初筛结果并继续，审计摘要会提示发布前人工复核敏感条目。
 - 自动整改最多 2 轮：对审计点名的普通主清单条目、漏洞或句子，优先中性改写或删除违规内容；如果必须整条替换，只允许从本轮提示中提供的 `reserve_frontier`、`reserve_papers`、`reserve_vulnerabilities` 备用候选里选，优先用同类补位，保持主清单总条数和漏洞总条数不变，相同 URL 不得重复；新补条沿用日报的写作规则，不得编造材料外的事实。每轮整改后，`mergeUsedReserves` 只把报告实际引用到的备用候选从 `raw.reserves` / `vulns.reserves` 移入正式数组，未使用的备用候选继续留在 reserves；随后重新执行 `validate`，再重新审计。超过 2 轮或仍不通过、整改后 `validate` 失败、整改 DSH 失败或超时，都会让这一步失败并阻断发布。
 - 凭据检查在调用模型前先做：报告里出现疑似令牌/私钥形态，或出现本次环境里 `DSH_TOKEN` 等已知 Secret 的原文，脚本直接写一条 P0“凭据泄漏”finding，`audit.json` 和 `audit.md` 里的引用片段只写 `[已隐藏]`，并立即让 `audit` 失败；凭据问题不进入自动整改，也不把凭据发给审计模型。
 - 只有最终审计通过后，才继续更新 README 索引、执行 `commit-state`、上传发布包和发布；`audit` 以非零退出时，工作区里已被整改改写的报告、合并结果和 raw 文件不会进入仓库，state 保持原样，`publish` 和 `wechat` 都不会运行。
@@ -319,7 +319,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | `state/seen.json` | 主清单已见指纹与首次收录日期 |
 | `state/vuln-seen.json` | 漏洞已见指纹与首次收录日期 |
 | `tests/` | 17 个测试文件、208 项离线测试：采集解析与编排（含 `collect-orchestrator` 12 项）、动态权重排序（统一分数、语言乘数、论文池 99、无固定配额、候选不足与 0 论文不报错）、AI 相关性过滤（标题或摘要）、回退、去重、状态提交、漏洞采集与去重（`collect-vulns` 33 项，含 reserves）、报告校验（必须写满、`targetN`、短缺说明、占位/元话语拒绝和深度防呆）、生成提示词与摘要裁剪、论文链接修复、内容审计与自动整改（14 项，含结构校验错误进入整改）、子进程环境白名单（3 项）、工作流权限与 Secret 隔离（4 项）、技能同步、README 索引、公众号草稿保存与渲染（25 项）等；不调用模型或外部 API |
-| `tests/audit.test.mjs` | 12 项内容审计离线测试：凭据扫描、零容忍词、词库线索、审计 JSON 校验、自动整改轮数与备用候选合并、失败阻断等，全部 mock DSH，不调用真实模型 |
+| `tests/audit.test.mjs` | 14 项内容审计离线测试：凭据扫描、零容忍词、词库线索、审计 JSON 校验、自动整改轮数与备用候选合并、失败阻断、结构校验错误进入整改等，全部 mock DSH，不调用真实模型 |
 | `tests/wechat-publish.test.mjs` | 25 项公众号离线测试，全部 mock `fetch`；覆盖第三方 Markdown 渲染、拆分与编号/脚注、批次、稳定 token、封面素材、Worker 代理的 `GET`/`POST`/`UPLOAD`、默认只保存草稿（不调用 `freepublish/submit`）、`--publish` 兼容路径、CLI 演练、缺少 Secret 和日志脱敏等，不连接真实微信 API |
 | `raw/` | 运行时的采集材料、备用候选、漏洞材料、生成与审计的提示词/日志/结果及整改尝试文件，被 `.gitignore` 忽略，不进入仓库；失败时只按受限清单上传诊断 artifact |
 | `package.json`、`package-lock.json` | Node 24 依赖与脚本入口：`collect`、`collect:vulns`、`summarize`、`validate`、`audit`、`commit-state`、`wechat`、`test`、`sync-skills`；`wechat` 默认只保存草稿，另有 `--draft-only`、`--publish`、`--dry-run` 等脚本参数；依赖包含 `@deepseek-ai/dsh`、`@rbbtsn0w/wechat-markdown` 等 |

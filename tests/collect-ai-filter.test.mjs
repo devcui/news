@@ -30,7 +30,7 @@ function emptyStats() {
   return { rss: 0, cclank: 0, frontier: 0 };
 }
 
-test('normalizeRssItem drops non-AI English items even when summary contains AI/weak terms or URL has ai', () => {
+test('normalizeRssItem drops non-AI English items, ignores URL keywords, and keeps strong AI summary hits', () => {
   const stats = emptyStats();
   const border = normalizeRssItem(
     {
@@ -60,7 +60,7 @@ test('normalizeRssItem drops non-AI English items even when summary contains AI/
   assert.equal(social, null);
   assert.equal(stats.rss, 2);
 
-  // A strong AI summary must not rescue a generic title for an ordinary source.
+  // A strong AI signal in the summary is enough (title or summary may match).
   const summaryOnly = normalizeRssItem(
     {
       source: 'MIT Technology Review AI',
@@ -72,7 +72,22 @@ test('normalizeRssItem drops non-AI English items even when summary contains AI/
     FEEDS,
     { now: NOW, reportDate: '2026-12-31', stats },
   );
-  assert.equal(summaryOnly, null);
+  assert.equal(summaryOnly?.sourceId, 'mit-tech-review-ai');
+  assert.equal(stats.rss, 2);
+
+  // Weak buzzwords plus an "ai" URL path must not admit a generic story.
+  const weakSummary = normalizeRssItem(
+    {
+      source: 'MIT Technology Review AI',
+      title: 'Release notes for version 2',
+      url: 'https://www.technologyreview.com/2026/12/30/ai-release-notes/',
+      summary: 'Adds agent workflows and reasoning features for busy product teams.',
+      time: '2026-12-30T10:00:00.000Z',
+    },
+    FEEDS,
+    { now: NOW, reportDate: '2026-12-31', stats },
+  );
+  assert.equal(weakSummary, null);
   assert.equal(stats.rss, 3);
 });
 
@@ -117,13 +132,27 @@ test('normalizeRssItem keeps AI titles, CJK AI titles, and non-keyword items fro
   );
   assert.equal(hf?.sourceId, 'hf-blog');
 
+  // A strong AI summary hit is enough for a non-exempt source too.
+  const summaryAi = normalizeRssItem(
+    {
+      source: 'MIT Technology Review AI',
+      title: 'Release notes for version 2',
+      url: 'https://www.technologyreview.com/2026/12/30/release-notes/',
+      summary: 'Adds AI agents and multimodal reasoning.',
+      time: '2026-12-30T10:00:00.000Z',
+    },
+    ALLOWLIST_FEEDS,
+    { now: NOW, reportDate: '2026-12-31', stats },
+  );
+  assert.equal(summaryAi?.sourceId, 'mit-tech-review-ai');
+
   // An allowlisted source must not make a non-exempt source lenient.
   const ordinary = normalizeRssItem(
     {
       source: 'MIT Technology Review AI',
       title: 'Release notes for version 2',
       url: 'https://www.technologyreview.com/2026/12/30/release-notes/',
-      summary: 'Adds AI agents and multimodal reasoning.',
+      summary: 'Adds agent workflows and reasoning features for busy product teams.',
       time: '2026-12-30T10:00:00.000Z',
     },
     ALLOWLIST_FEEDS,
@@ -181,7 +210,7 @@ test('normalizeRssItem drops non-AI Japanese and Korean items (CJK sources are n
   assert.equal(stats.rss, 2);
 });
 
-test('normalizeCclankItem uses title-level AI filtering, counts rejects, and exempts allowlisted pure-AI sources', () => {
+test('normalizeCclankItem uses title-or-summary AI filtering, counts rejects, and exempts allowlisted pure-AI sources', () => {
   const stats = emptyStats();
   const nonAi = normalizeCclankItem(
     {
@@ -197,7 +226,7 @@ test('normalizeCclankItem uses title-level AI filtering, counts rejects, and exe
   assert.equal(nonAi, null);
   assert.equal(stats.cclank, 1);
 
-  // Summary-only AI terms must not admit an ordinary cclank source.
+  // Summary-only strong AI terms are sufficient for an ordinary cclank source.
   const summaryOnly = normalizeCclankItem(
     {
       title: 'Platform maintenance this weekend',
@@ -208,7 +237,21 @@ test('normalizeCclankItem uses title-level AI filtering, counts rejects, and exe
     { key: 'devto', id: 'devto', name: 'Dev.to', lang: 'en', kind: 'forum' },
     { now: NOW, stats },
   );
-  assert.equal(summaryOnly, null);
+  assert.equal(summaryOnly?.sourceId, 'devto');
+  assert.equal(stats.cclank, 1);
+
+  // Generic summaries and URL keywords still cannot admit non-AI stories.
+  const weakSummary = normalizeCclankItem(
+    {
+      title: 'Platform maintenance this weekend',
+      url: 'https://example.com/ai/platform/maintenance',
+      summary: 'Routine database migration and dashboard updates for operations teams.',
+      time: '2026-12-30T10:00:00.000Z',
+    },
+    { key: 'devto', id: 'devto', name: 'Dev.to', lang: 'en', kind: 'forum' },
+    { now: NOW, stats },
+  );
+  assert.equal(weakSummary, null);
   assert.equal(stats.cclank, 2);
 
   const ai = normalizeCclankItem(
@@ -249,7 +292,7 @@ test('normalizeCclankItem uses title-level AI filtering, counts rejects, and exe
   assert.equal(stats.cclank, 2);
 });
 
-test('selectFrontierCandidates enforces title-level AI relevance plus configured source exemption', () => {
+test('selectFrontierCandidates enforces title-or-summary AI relevance plus configured source exemption', () => {
   const stats = emptyStats();
   const items = [
     {
@@ -278,7 +321,7 @@ test('selectFrontierCandidates enforces title-level AI relevance plus configured
       lang: 'en',
       title: 'AWS Quick User Group – Bengaluru',
       url: 'https://example.com/aws-ug',
-      summary: 'Join us for a community meetup with AI and machine learning sessions.',
+      summary: 'Join us for a community meetup with cloud architects and developers.',
       heat: '8',
       time: NOW.getTime(),
     },
@@ -314,11 +357,12 @@ test('selectFrontierCandidates enforces title-level AI relevance plus configured
     stats,
     aiExemptSources: new Set(['import-ai']),
   });
-  assert.equal(stats.frontier, 3);
-  assert.equal(selected.length, 5);
-  for (const url of ['https://example.com/border', 'https://example.com/notes', 'https://example.com/aws-ug']) {
+  assert.equal(stats.frontier, 2);
+  assert.equal(selected.length, 6);
+  for (const url of ['https://example.com/border', 'https://example.com/aws-ug']) {
     assert.ok(!selected.some((item) => item.url === url), `should be filtered: ${url}`);
   }
+  assert.ok(selected.some((item) => item.title === 'Release notes for version 2'), 'summary AI hit should be kept');
   assert.ok(selected.some((item) => item.title === 'OpenAI ships a new model'));
   assert.ok(selected.some((item) => item.title === 'Issue 400: What comes after the lab?'));
   for (const title of ['大模型开源新进展', '生成AIの最新動向', '오픈소스 모델 공개']) {

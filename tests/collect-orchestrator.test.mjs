@@ -14,6 +14,7 @@ import {
   runCollect,
   selectFrontierCandidates,
   selectPaperCandidates,
+  selectWeightedReportCandidates,
 } from '../scripts/collect.mjs';
 import { createDeduper, itemHashes } from '../scripts/dedupe.mjs';
 
@@ -124,7 +125,7 @@ async function runMainScenario(t) {
   }
 
   const paperRows = [];
-  for (let i = 0; i < 46; i += 1) {
+  for (let i = 0; i < 110; i += 1) {
     const id = `2412.${String(10000 + i)}`;
     paperRows.push({
       id,
@@ -281,7 +282,7 @@ async function runMainScenario(t) {
   return { report, root, calls, fetchCalls, config, firstFeed, seen, hnItems, paperRows, trendingRows };
 }
 
-test('runCollect orchestrates real config with fake skills: 100 total, 40 papers, 20 GitHub items', async (t) => {
+test('runCollect orchestrates real config with fake skills: 100 total from weighted competition, 20 GitHub items', async (t) => {
   const { report, root, calls, fetchCalls, config, firstFeed, seen, hnItems } = await runMainScenario(t);
 
   // raw.json / raw.md are written and identical to the returned report.
@@ -294,12 +295,38 @@ test('runCollect orchestrates real config with fake skills: 100 total, 40 papers
   assert.equal(report.schemaVersion, 2);
   assert.equal(report.meta.reportDate, REPORT_DATE);
   assert.equal(report.meta.targetN, 100);
-  assert.deepEqual(report.meta.target, { total: 100, papers: 40, minPapers: 30 });
-  assert.deepEqual(report.meta.counts, { frontier: 59, githubTop20: 1, githubItems: 20, papers: 40, total: 100 });
+  assert.deepEqual(report.meta.target, { total: 100 });
+  const selection = report.meta.selection;
+  assert.equal(selection.method, 'weighted-global-sort');
+  assert.equal(selection.targetTotal, 100);
+  assert.equal(selection.competitiveSlots, 99);
+  assert.equal(selection.pool.papers, 99);
+  assert.equal(selection.pool.frontier, 102);
+  assert.equal(selection.selected.total, 100);
+  assert.equal(selection.selected.githubTop20, 1);
+  assert.equal(selection.selected.githubItems, 20);
+  assert.equal(selection.selected.frontier + selection.selected.papers + 1, 100);
+  assert.ok(selection.selected.frontier > 0, 'frontier candidates should win some slots');
+  assert.ok(selection.selected.papers > 0, 'papers should win some slots');
+  // GitHub bundle holds the mandatory slot outside the competitive ranking;
+  // rank 99 is the lowest selected frontier/paper candidate (99 + 1 = 100).
+  assert.equal(selection.cutoff.rank, 99);
+  assert.equal(selection.ranking.length, 201);
+  assert.equal(typeof selection.weights.formula, 'string');
+  assert.equal(selection.weights.typeWeights.frontier, 1);
+  assert.equal(selection.weights.typeWeights.paper, 1);
+  assert.ok(selection.firstUnselected, 'pool larger than selection should expose the first unselected candidate');
+  assert.deepEqual(report.meta.counts, {
+    frontier: selection.selected.frontier,
+    githubTop20: 1,
+    githubItems: 20,
+    papers: selection.selected.papers,
+    total: 100,
+  });
   assert.equal(report.meta.aiFiltered.total, 0);
   assert.equal(report.meta.shortfall, null);
-  assert.equal(report.frontier.length, 59);
-  assert.equal(report.papers.length, 40);
+  assert.equal(report.frontier.length, selection.selected.frontier);
+  assert.equal(report.papers.length, selection.selected.papers);
   assert.equal(report.githubTop20.length, 1);
 
   // Source statuses cover all cclank sources plus RSS, papers and GitHub.
@@ -327,32 +354,21 @@ test('runCollect orchestrates real config with fake skills: 100 total, 40 papers
   assert.equal(findArg(papersCall.args, '--ranker'), 'keyword');
   assert.ok(calls.some((call) => call.args[0].endsWith('fetch_trending.py') && findArg(call.args, '--since') === 'daily'));
 
-  // Every frontier candidate is complete, unseen, non-empty, balanced and capped.
-  const feedLangs = new Set(config.feeds.map((feed) => feed.lang));
+  // No hard per-source/per-language quotas: selection is a global score sort,
+  // while items remain complete, unseen and non-empty.
   const frontierLangs = new Set(report.frontier.map((item) => item.lang));
-  for (const lang of feedLangs) assert.ok(frontierLangs.has(lang), `missing language ${lang}`);
-  for (const lang of ['en', 'zh', 'ja', 'ko']) {
-    const count = report.frontier.filter((item) => item.lang === lang).length;
-    if (feedLangs.has(lang) || config.cclankSources.some((source) => source.lang === lang)) {
-      assert.ok(count >= 4, `language floor for ${lang}: ${count}`);
-    }
-  }
+  assert.ok(frontierLangs.size >= 2, `expected multi-language frontier, got ${[...frontierLangs].join(',')}`);
+  assert.ok(new Set(report.frontier.map((item) => item.sourceId)).size >= 3);
   for (const item of report.frontier) {
     assert.ok(item.id && item.sourceId && item.sourceName && item.title && item.url && item.summary);
     assert.ok(['full', 'summary_only'].includes(item.contentStatus));
     assert.ok(item.summary.length > 20, `thin summary: ${item.title}`);
   }
   assert.ok(!report.frontier.some((item) => item.url === `https://example.com/feed/${firstFeed.id}/0`), 'seen feed item must be hidden');
-  const bySource = new Map();
-  for (const item of report.frontier) bySource.set(item.sourceId, (bySource.get(item.sourceId) || 0) + 1);
-  assert.ok((bySource.get('hackernews') || 0) <= 10);
-  assert.ok((bySource.get('hackernews') || 0) >= 1);
-  for (const feed of config.feeds) assert.ok((bySource.get(feed.id) || 0) <= 4, `feed cap ${feed.id}`);
-  for (const source of config.cclankSources) {
-    if (source.id === 'hackernews') continue;
-    const cap = ['devto', 'ai_newsletters'].includes(source.id) ? 12 : 4;
-    assert.ok((bySource.get(source.id) || 0) <= cap, `source cap ${source.id}`);
-  }
+  const rankedIndex = new Map(selection.ranking.map((entry, index) => [`${entry.type}:${entry.id}`, { ...entry, index }]));
+  const selectedScores = selection.ranking.filter((entry) => entry.selected).map((entry) => entry.score);
+  assert.deepEqual(selectedScores, [...selectedScores].sort((a, b) => b - a), 'selected entries come from the top of the global ranking');
+  assert.ok(rankedIndex.size === 201);
   assert.ok(!report.frontier.some((item) => /smart.fill non keyword/i.test(item.title)));
   for (const item of report.frontier.filter((entry) => entry.sourceId === 'hackernews')) {
     assert.equal(item.discussionUrl.startsWith('https://news.ycombinator.com/item?id='), true);
@@ -363,17 +379,21 @@ test('runCollect orchestrates real config with fake skills: 100 total, 40 papers
   assert.ok(!fetchCalls.some((call) => call.url.startsWith('https://x.com/')));
   assert.ok(fetchCalls.some((call) => call.url === 'https://example.com/articles/hn-0'));
 
-  // hn smart-fill item was not selected even though fixture included it; HN cap holds (10 kept from 10 normal).
+  // hn smart-fill item was not selected even though fixture included it.
   assert.equal(hnItems.filter((item) => !item.smart_fill).length, 10);
 
-  // Papers: priority by upvotes/score, seen + duplicate removed, only final 40 output.
-  assert.equal(report.papers.length, 40);
+  // Papers compete globally by weighted score; seen + duplicate removed, only selected output.
   assert.ok(!report.papers.some((paper) => paper.url.includes('2412.10005')), 'seen paper hidden');
   assert.equal(report.papers.filter((paper) => paper.title === 'Paper 0 on AI Reasoning').length, 1);
   assert.ok(report.papers.find((paper) => paper.title === 'Paper 0 on AI Reasoning').upvotes === 50);
-  assert.deepEqual(report.papers.slice(0, 9).map((paper) => paper.upvotes), [50, 49, 48, 47, 46, 44, 43, 42, 41]);
-  assert.equal(report.papers[9].upvotes, 0);
-  assert.equal(report.papers[9].title, 'Paper 10 on AI Reasoning');
+  const selectedPaperAudit = selection.ranking.filter((entry) => entry.type === 'paper' && entry.selected);
+  assert.equal(selectedPaperAudit.length, report.papers.length);
+  assert.deepEqual(
+    new Set(selectedPaperAudit.map((entry) => entry.title)),
+    new Set(report.papers.map((paper) => paper.title)),
+  );
+  const unselectedPaperAudit = selection.ranking.filter((entry) => entry.type === 'paper' && !entry.selected);
+  assert.ok(unselectedPaperAudit.length > 0, 'unselected papers stay out of the report');
   for (const paper of report.papers) {
     assert.ok(paper.id && paper.sourceId && paper.sourceName === 'arXiv' || /Hugging Face/.test(paper.sourceName));
     assert.ok(paper.title && paper.url && paper.summary && paper.abstract && paper.authors);
@@ -421,6 +441,7 @@ test('runCollect orchestrates real config with fake skills: 100 total, 40 papers
   const searchCalls = fetchCalls.filter((call) => call.url.startsWith('https://api.github.com/search/repositories'));
   assert.equal(searchCalls.length, 1);
   assert.ok(decodeURIComponent(searchCalls[0].url).includes('topic:ai pushed:>=2026-12-24'));
+  // The paper pool already reaches paperPoolTarget from the primary output; no HF/arXiv fallback fetch is needed.
   assert.equal(fetchCalls.filter((call) => call.url.includes('huggingface.co/api') || call.url.includes('export.arxiv.org')).length, 0);
 });
 
@@ -449,13 +470,22 @@ test('selectFrontierCandidates and selectPaperCandidates are pure and determinis
   items.push({ sourceId: 'feed-zh', sourceName: 'Zh', lang: 'zh', title: '中文人工智能新闻', url: 'https://zh.example/0', summary: '摘要 '.repeat(40), heat: '8', publishedAt: NOW.toISOString() });
   items.push({ sourceId: 'feed-ko', sourceName: 'Ko', lang: 'ko', title: '한국어 인공지능 뉴스', url: 'https://ko.example/0', summary: '요약 '.repeat(40), heat: '7', publishedAt: NOW.toISOString() });
   const deduper = createDeduper({ seen: seenMapFor([{ url: 'https://en.example/0', title: 'English AI story 0' }]) });
-  const selected = selectFrontierCandidates(items, { limit: 12, limits: { frontierPerFeed: 4, frontierPerLangFloor: 4, frontierHnCap: 10, frontierQiitaCap: 5 }, deduper, now: NOW });
-  assert.equal(selected.length, 10);
+  let acceptCalls = 0;
+  deduper.accept = () => {
+    acceptCalls += 1;
+    return { accepted: true };
+  };
+  const selected = selectFrontierCandidates(items, { limit: 12, deduper, now: NOW });
+  assert.equal(selected.length, 12);
   assert.ok(!selected.some((item) => item.url === 'https://en.example/0'));
-  assert.equal(selected.filter((item) => item.lang === 'en').length, 4);
-  assert.equal(selected.filter((item) => item.lang === 'ja').length, 4);
-  assert.equal(selected.filter((item) => item.lang === 'zh').length, 1);
-  assert.equal(selected.filter((item) => item.lang === 'ko').length, 1);
+  assert.equal(acceptCalls, 0, 'building a candidate pool must not accept / mark items seen');
+  assert.deepEqual(
+    selected.map((item) => item.url),
+    selectFrontierCandidates(items, { limit: 12, deduper, now: NOW }).map((item) => item.url),
+  );
+  assert.ok(new Set(selected.map((item) => item.lang)).size >= 2, 'no language quota: weight decides the mix');
+  assert.ok(new Set(selected.map((item) => item.url)).size === selected.length);
+  assert.ok(!selected.some((item) => item.title.includes('Border deaths')));
 
   const papers = selectPaperCandidates(
     [
@@ -523,13 +553,8 @@ function smallConfig(overrides = {}) {
     limits: {
       hn: 10,
       targetTotal: 5,
-      targetPapers: 2,
-      minPapers: 2,
+      paperPoolTarget: 2,
       githubTop: 0,
-      frontierPerFeed: 4,
-      frontierHnCap: 10,
-      frontierQiitaCap: 5,
-      frontierPerLangFloor: 1,
       ...(overrides.limits || {}),
     },
     cclankSources: overrides.cclankSources || [
@@ -618,8 +643,12 @@ test('failed sources degrade independently: cclank fallback, HN smart-fill filte
   });
   assert.equal(report.meta.targetN, 5);
   assert.equal(report.meta.shortfall, null);
-  assert.equal(report.papers.length, 2);
-  assert.equal(report.frontier.length, 3);
+  assert.deepEqual(report.meta.target, { total: 5 });
+  assert.equal(report.meta.selection.pool.papers, 2);
+  assert.equal(report.meta.selection.selected.total, 5);
+  assert.equal(report.frontier.length + report.papers.length, 5);
+  assert.equal(report.meta.selection.pool.frontier, 7);
+  assert.ok(report.papers.length <= 2, 'papers compete for slots instead of holding a quota');
   assert.equal(report.githubTop20.length, 0);
   assert.ok(!report.frontier.some((item) => item.title.includes('Smart filled')));
   const sources = Object.fromEntries(report.meta.sources.map((source) => [source.id, source]));
@@ -647,9 +676,9 @@ test('failed sources degrade independently: cclank fallback, HN smart-fill filte
   assert.ok(report.meta.dedupe && typeof report.meta.dedupe.seenCount === 'number');
 });
 
-test('papers below 20 throw a clear error and do not publish raw.json', async (t) => {
+test('fewer papers than pool target never throw: publish actual count, honest shortfall, raw.json written', async (t) => {
   const config = smallConfig({
-    limits: { targetTotal: 100, targetPapers: 25, minPapers: 20, githubTop: 0 },
+    limits: { targetTotal: 100, paperPoolTarget: 5, githubTop: 0 },
     cclankSources: [{ id: 'hackernews', key: 'hackernews', name: 'Hacker News', lang: 'en', kind: 'forum', fetchLimit: 5, keywords: ['AI'] }],
     feeds: [],
   });
@@ -678,34 +707,107 @@ test('papers below 20 throw a clear error and do not publish raw.json', async (t
     return { ok: false, code: 1, stderr: 'not used' };
   };
   const fetchImpl = async (url) => {
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  const report = await runCollect({
+    root,
+    date: REPORT_DATE,
+    now: NOW,
+    config,
+    env: { REPORT_DATE, PYTHON_COMMAND: 'fake-python' },
+    fetchImpl,
+    runCommand,
+    seenState: { seen: {} },
+    logger: { warn: () => {} },
+  });
+  assert.equal(report.meta.targetN, 5);
+  assert.equal(report.papers.length, 5);
+  assert.equal(report.frontier.length, 0);
+  assert.equal(report.githubTop20.length, 0);
+  assert.deepEqual(report.meta.target, { total: 100 });
+  assert.equal(report.meta.selection.pool.papers, 5);
+  assert.equal(report.meta.selection.selected.papers, 5);
+  assert.match(report.meta.shortfall, /候选容量不足：目标 100 条，实际 5 条/);
+  const raw = JSON.parse(await fs.readFile(path.join(root, 'raw', REPORT_DATE, 'raw.json'), 'utf8'));
+  assert.equal(raw.meta.targetN, 5);
+  assert.equal(raw.papers.length, 5);
+  const sources = Object.fromEntries(report.meta.sources.map((source) => [source.id, source]));
+  assert.equal(sources.papers.status, 'ok');
+  assert.equal(sources.papers.count, 5);
+});
+
+test('zero papers never throw: selection publishes available frontier items and leaves GitHub absent', async (t) => {
+  const config = smallConfig({
+    limits: { targetTotal: 3, paperPoolTarget: 2, githubTop: 0 },
+    cclankSources: [{ id: 'hackernews', key: 'hackernews', name: 'Hacker News', lang: 'en', kind: 'forum', fetchLimit: 5, keywords: ['AI'] }],
+    feeds: [],
+  });
+  const root = await makeTempRoot(t, config);
+  const runCommand = async (spec) => {
+    const script = spec.args[0];
+    if (script.endsWith('fetch_and_score.py')) return { ok: false, code: 1, stderr: 'dailypaper down' };
+    if (script.endsWith('fetch_news.py')) {
+      return {
+        ok: true,
+        code: 0,
+        stdout: JSON.stringify(
+          Array.from({ length: 3 }, (_, i) => ({
+            title: `HN AI frontier story ${i}`,
+            url: `https://example.com/articles/zero-paper-hn-${i}`,
+            hn_url: `https://news.ycombinator.com/item?id=${3000 + i}`,
+            heat: `${80 - i} points`,
+            time: '2026-12-30T08:00:00Z',
+          })),
+        ),
+      };
+    }
+    if (script.endsWith('fetch_trending.py')) return { ok: true, code: 0, stdout: '[]' };
+    return { ok: false, code: 1, stderr: 'not used' };
+  };
+  const fetchImpl = async (url) => {
     const textUrl = String(url);
     if (textUrl.includes('huggingface.co/api/daily_papers')) return jsonResponse([]);
     if (textUrl.includes('export.arxiv.org')) {
-      return new Response('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>empty</title></feed>', { status: 200, headers: { 'content-type': 'application/atom+xml' } });
+      return new Response('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>empty</title></feed>', {
+        status: 200,
+        headers: { 'content-type': 'application/atom+xml' },
+      });
     }
+    if (textUrl.startsWith('https://example.com/articles/')) return htmlResponse(articleHtml('zero-paper hn'));
     throw new Error(`unexpected fetch: ${textUrl}`);
   };
-  await assert.rejects(
-    () =>
-      runCollect({
-        root,
-        date: REPORT_DATE,
-        now: NOW,
-        config,
-        env: { REPORT_DATE, PYTHON_COMMAND: 'fake-python' },
-        fetchImpl,
-        runCommand,
-        seenState: { seen: {} },
-        logger: { warn: () => {} },
-      }),
-    /论文候选不足：至少需要 20 篇.*5 篇/,
-  );
-  await assert.rejects(() => fs.access(path.join(root, 'raw', REPORT_DATE, 'raw.json')));
+  const report = await runCollect({
+    root,
+    date: REPORT_DATE,
+    now: NOW,
+    config,
+    env: { REPORT_DATE, PYTHON_COMMAND: 'fake-python' },
+    fetchImpl,
+    runCommand,
+    seenState: { seen: {} },
+    logger: { warn: () => {} },
+  });
+  assert.equal(report.meta.targetN, 3);
+  assert.equal(report.papers.length, 0);
+  assert.equal(report.frontier.length, 3);
+  assert.equal(report.githubTop20.length, 0);
+  assert.equal(report.meta.shortfall, null);
+  assert.deepEqual(report.meta.target, { total: 3 });
+  assert.equal(report.meta.selection.pool.papers, 0);
+  assert.equal(report.meta.selection.selected.papers, 0);
+  const sources = Object.fromEntries(report.meta.sources.map((source) => [source.id, source]));
+  assert.equal(sources.papers.status, 'error');
+  assert.equal(sources.papers.count, 0);
+  assert.match(sources.papers.error, /dailypaper down/);
+  assert.match(sources.papers.error, /论文候选池不足 2 篇/);
+  const raw = JSON.parse(await fs.readFile(path.join(root, 'raw', REPORT_DATE, 'raw.json'), 'utf8'));
+  assert.equal(raw.papers.length, 0);
+  assert.equal(raw.frontier.length, 3);
 });
 
 test('paper fallback recovers when the script fails and reports shortfall honestly', async (t) => {
   const config = smallConfig({
-    limits: { targetTotal: 3, targetPapers: 2, minPapers: 2, githubTop: 0 },
+    limits: { targetTotal: 3, paperPoolTarget: 2, githubTop: 0 },
     cclankSources: [{ id: 'hackernews', key: 'hackernews', name: 'Hacker News', lang: 'en', kind: 'forum', fetchLimit: 5, keywords: ['AI'] }],
     feeds: [],
   });
@@ -753,4 +855,201 @@ test('paper fallback recovers when the script fails and reports shortfall honest
   assert.match(report.meta.shortfall, /候选容量不足：目标 3 条，实际 2 条/);
   assert.ok(fetchCalls.some((url) => url.startsWith('https://huggingface.co/api/daily_papers')));
   assert.ok(fetchCalls.some((url) => url.startsWith('https://export.arxiv.org/api/query')));
+});
+
+function weightedFrontierFixture(count) {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `weighted-frontier-${i}`,
+    sourceId: 'feed',
+    sourceName: 'Feed',
+    kind: 'rss',
+    lang: 'en',
+    title: `AI model release ${i}: benchmark and deployment report`,
+    url: `https://news.example/weighted/frontier-${i}`,
+    summary: 'Artificial intelligence model release with benchmark results and deployment details for engineering teams. '.repeat(6),
+    heat: '20 points',
+    publishedAt: NOW.toISOString(),
+  }));
+}
+
+function weightedPaperFixture(count) {
+  return Array.from({ length: count }, (_, i) => {
+    const id = `2412.${String(90000 + i)}`;
+    const abstract = 'Detailed abstract on AI model design, training and evaluation. '.repeat(20);
+    return {
+      id,
+      title: `Weighted AI paper ${i}`,
+      url: `https://arxiv.org/abs/${id}`,
+      source: 'hf-trending',
+      sourceId: 'hf-trending',
+      lang: 'en',
+      abstract,
+      summary: abstract,
+      publishedAt: NOW.toISOString(),
+      score: 15,
+      hf_upvotes: 0,
+    };
+  });
+}
+
+function weightedGithubBundleFixture(count = 20) {
+  return buildGithubBundle(
+    Array.from({ length: count }, (_, i) => ({
+      fullName: `org/weighted-ai-${i}`,
+      url: `https://github.com/org/weighted-ai-${i}`,
+      stars: 5000 - i,
+      starsToday: 100 - i,
+      language: 'Python',
+      basis: 'trending-daily',
+      summary: 'Open-source AI infrastructure project with model tooling and evaluation benchmarks.',
+    })),
+  );
+}
+
+test('weighted selection changes paper vs frontier counts when type or signal weights change', () => {
+  const frontier = weightedFrontierFixture(8);
+  const papers = weightedPaperFixture(8);
+  const bundle = weightedGithubBundleFixture(20);
+  const run = (weights, targetTotal = 10) => {
+    const deduper = createDeduper({ seen: {} });
+    const result = selectWeightedReportCandidates({
+      frontier,
+      papers,
+      githubTop20: [bundle],
+      targetTotal,
+      now: NOW,
+      deduper,
+      weights,
+      weightsSource: 'test',
+    });
+    return { result, deduper };
+  };
+
+  // 9 competitive slots + 1 mandatory GitHub bundle.
+  const defaultRun = run(undefined);
+  assert.equal(defaultRun.result.selection.selected.githubTop20, 1);
+  assert.equal(defaultRun.result.selection.selected.total, 10);
+  assert.equal(defaultRun.result.selection.selected.papers, 8);
+  assert.equal(defaultRun.result.selection.selected.frontier, 1);
+
+  // Raising the frontier content-type weight flips the balance to frontier news.
+  const frontierHeavy = run({ typeWeights: { frontier: 3.5, paper: 1 } });
+  assert.equal(frontierHeavy.result.selection.selected.frontier, 8);
+  assert.equal(frontierHeavy.result.selection.selected.papers, 1);
+  assert.equal(frontierHeavy.result.selection.selected.total, 10);
+  assert.equal(frontierHeavy.result.selection.selected.githubTop20, 1);
+  assert.ok(frontierHeavy.result.selection.selected.frontier > defaultRun.result.selection.selected.frontier);
+  assert.ok(frontierHeavy.result.selection.selected.papers < defaultRun.result.selection.selected.papers);
+
+  // Raising the paper content-type weight flips it back to papers.
+  const paperHeavy = run({ typeWeights: { frontier: 1, paper: 3.5 } });
+  assert.equal(paperHeavy.result.selection.selected.papers, 8);
+  assert.equal(paperHeavy.result.selection.selected.frontier, 1);
+  assert.ok(paperHeavy.result.selection.selected.papers > frontierHeavy.result.selection.selected.papers);
+  assert.ok(paperHeavy.result.selection.selected.frontier < frontierHeavy.result.selection.selected.frontier);
+
+  // Keeping type weights equal but shifting paper signal weights toward HF
+  // upvotes (these fixtures have none) also changes the selected mix.
+  const paperSignalShift = run({
+    signals: {
+      paper: { quality: 0.05, hfUpvotes: 0.65, freshness: 0.10, summary: 0.10, sourceType: 0.10 },
+    },
+  });
+  assert.equal(paperSignalShift.result.selection.selected.frontier, 8);
+  assert.equal(paperSignalShift.result.selection.selected.papers, 1);
+  assert.ok(paperSignalShift.result.selection.selected.papers < defaultRun.result.selection.selected.papers);
+
+  // Only the 9 selected frontier/paper candidates are marked in this run;
+  // unselected candidates stay available for the next collection.
+  const selectedRanking = defaultRun.result.selection.ranking;
+  assert.equal(selectedRanking.length, 16);
+  assert.equal(selectedRanking.filter((entry) => entry.selected).length, 9);
+  assert.deepEqual(
+    selectedRanking.slice(0, 9).map((entry) => entry.selected),
+    Array(9).fill(true),
+  );
+  for (let i = 1; i < selectedRanking.length; i += 1) {
+    assert.ok(selectedRanking[i - 1].score >= selectedRanking[i].score);
+  }
+  assert.equal(defaultRun.deduper.inspect(defaultRun.result.papers[0]).status, 'same-run');
+
+  // With one fewer slot, one paper is left out; only the selected papers are
+  // marked as seen in this run.
+  const paperCutRun = run(undefined, 8);
+  assert.equal(paperCutRun.result.selection.selected.total, 8);
+  assert.equal(paperCutRun.result.selection.selected.papers, 7);
+  assert.equal(paperCutRun.result.selection.selected.frontier, 0);
+  const paperCutSelectedTitles = new Set(paperCutRun.result.papers.map((paper) => paper.title));
+  const unselectedPaper = papers.find((paper) => !paperCutSelectedTitles.has(paper.title));
+  assert.ok(unselectedPaper);
+  assert.equal(paperCutRun.deduper.inspect(unselectedPaper).status, 'new');
+  assert.equal(paperCutRun.deduper.inspect(paperCutRun.result.papers[0]).status, 'same-run');
+});
+
+test('weighted selection caps at 100, keeps one mandatory GitHub bundle, and fills all slots without GitHub', () => {
+  const frontier = weightedFrontierFixture(70);
+  const papers = weightedPaperFixture(70);
+  const bundle = weightedGithubBundleFixture(20);
+
+  const withGithub = selectWeightedReportCandidates({
+    frontier,
+    papers,
+    githubTop20: [bundle],
+    targetTotal: 150,
+    now: NOW,
+    weights: undefined,
+    deduper: createDeduper({ seen: {} }),
+  });
+  assert.equal(withGithub.targetTotal, 100);
+  assert.equal(withGithub.selection.targetTotal, 100);
+  assert.equal(withGithub.selection.selected.total, 100);
+  assert.equal(withGithub.selection.selected.githubTop20, 1);
+  assert.equal(withGithub.githubTop20.length, 1);
+  assert.equal(withGithub.githubTop20[0].items.length, 20);
+  assert.equal(withGithub.selection.selected.frontier + withGithub.selection.selected.papers, 99);
+  assert.equal(withGithub.frontier.length + withGithub.papers.length, 99);
+  assert.equal(withGithub.selection.cutoff.rank, 99);
+  assert.ok(withGithub.selection.firstUnselected);
+  assert.equal(withGithub.selection.ranking.length, 140);
+  assert.equal(withGithub.selection.ranking.filter((entry) => entry.selected).length, 99);
+  assert.deepEqual(
+    withGithub.selection.ranking.slice(0, 99).map((entry) => entry.selected),
+    Array(99).fill(true),
+  );
+
+  const withoutGithub = selectWeightedReportCandidates({
+    frontier,
+    papers,
+    githubTop20: [],
+    targetTotal: 100,
+    now: NOW,
+    weights: undefined,
+    deduper: createDeduper({ seen: {} }),
+  });
+  assert.equal(withoutGithub.selection.githubAvailable, false);
+  assert.equal(withoutGithub.selection.selected.githubTop20, 0);
+  assert.equal(withoutGithub.githubTop20.length, 0);
+  assert.equal(withoutGithub.selection.selected.total, 100);
+  assert.equal(withoutGithub.selection.selected.frontier + withoutGithub.selection.selected.papers, 100);
+  assert.equal(withoutGithub.frontier.length + withoutGithub.papers.length, 100);
+  assert.equal(withoutGithub.selection.cutoff.rank, 100);
+  assert.ok(withoutGithub.selection.firstUnselected);
+
+  // A GitHub bundle is mandatory even when there are few other candidates:
+  // it occupies the single bundle slot and does not get expanded into 20 rows.
+  const sparse = selectWeightedReportCandidates({
+    frontier: weightedFrontierFixture(2),
+    papers: [],
+    githubTop20: [bundle],
+    targetTotal: 5,
+    now: NOW,
+    weights: undefined,
+    deduper: createDeduper({ seen: {} }),
+  });
+  assert.equal(sparse.selection.selected.total, 3);
+  assert.equal(sparse.selection.selected.githubTop20, 1);
+  assert.equal(sparse.selection.selected.frontier, 2);
+  assert.equal(sparse.selection.selected.papers, 0);
+  assert.equal(sparse.selection.firstUnselected, null);
+  assert.equal(sparse.selection.cutoff.rank, 2);
 });

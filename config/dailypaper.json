@@ -36,12 +36,12 @@
     ],
     "arxiv_categories": ["cs.AI", "cs.CL", "cs.LG", "cs.CV"],
     "min_score": 0,
-    "top_n": 40,
+    "top_n": 33,
     "candidate_pool_size": 60,
     "ranking": {
       "backend": "keyword",
       "model": "",
-      "batch_size": 40,
+      "batch_size": 33,
       "min_score": 0
     }
   },

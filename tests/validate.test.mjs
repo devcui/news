@@ -23,6 +23,7 @@ const EXPLOITED_LABEL = { true: '是', false: '否', null: '未知' };
 
 function buildScenario(options = {}) {
   const targetN = options.targetN ?? 5;
+  const mainCount = options.mainCount ?? targetN;
   const frontierCount = options.frontierCount ?? 3;
   const paperCount = options.paperCount ?? 2;
   const githubCount = options.githubCount ?? 2;
@@ -93,12 +94,19 @@ function buildScenario(options = {}) {
     vulns,
   };
 
-  const papersPicked = Math.min(paperCount, targetN);
-  const bundlePicked = githubCount > 0 && papersPicked + 1 <= targetN ? 1 : 0;
-  const frontierPicked = targetN - papersPicked - bundlePicked;
+  const papersPicked = Number.isInteger(options.papersPicked)
+    ? options.papersPicked
+    : Math.min(paperCount, targetN, mainCount);
+  assert.ok(
+    papersPicked >= 0 && papersPicked <= paperCount && papersPicked <= mainCount,
+    `fixture 参数不自洽：papersPicked=${papersPicked}, paperCount=${paperCount}, mainCount=${mainCount}`,
+  );
+  assert.ok(mainCount >= 0 && mainCount <= targetN, `fixture 参数不自洽：mainCount=${mainCount}, targetN=${targetN}`);
+  const bundlePicked = githubCount > 0 && papersPicked + 1 <= mainCount ? 1 : 0;
+  const frontierPicked = mainCount - papersPicked - bundlePicked;
   assert.ok(
     frontierPicked >= 0 && frontierPicked <= frontierCount,
-    `fixture 参数不自洽：N=${targetN}, papers=${paperCount}, github=${githubCount}, frontier=${frontierCount}`,
+    `fixture 参数不自洽：mainCount=${mainCount}, papers=${paperCount}, github=${githubCount}, frontier=${frontierCount}`,
   );
 
   const mainBlocks = [];
@@ -126,9 +134,9 @@ function buildScenario(options = {}) {
   if (bundlePicked > 0) breakdownParts.push(`GitHub 项目合集 1 条（含 ${githubCount} 个项目）`);
   if (frontierPicked > 0) breakdownParts.push(`其他重要动态 ${frontierPicked} 条`);
   const breakdown = breakdownParts.length ? `（${breakdownParts.join('、')}）` : '';
-  let mainNote = `> 数据说明：${DATE}；主清单共精选 ${targetN} 条${breakdown}；来源为当日采集的新候选，已完成跨天与同轮去重，同一材料只计一次。`;
-  if (targetN < 100) {
-    mainNote = mainNote.replace('。', `；候选不足 100 条，按实际收录 ${targetN} 条，未凑数。`);
+  let mainNote = `> 数据说明：${DATE}；主清单共精选 ${mainCount} 条${breakdown}；来源为当日采集的新候选，已完成跨天与同轮去重，同一材料只计一次。`;
+  if (mainCount < 100) {
+    mainNote = mainNote.replace('。', `；候选不足 100 条，按实际收录 ${mainCount} 条，未凑数。`);
   }
 
   const vulnBlocks = vulns.map((v, i) => {
@@ -205,7 +213,9 @@ test('合法：100 条主清单 + 50 条漏洞通过，统计口径正确', () =
   assert.equal(result.stats.targetN, 100);
   assert.equal(result.stats.mainEntries, 100);
   assert.equal(result.stats.paperEntries, 40);
-  assert.equal(result.stats.paperMinimum, 40);
+  assert.equal(result.stats.paperAvailable, 40);
+  assert.equal(result.stats.papersAvailable, 40);
+  assert.equal(result.stats.paperMinimum, undefined);
   assert.equal(result.stats.githubExpected, 20);
   assert.equal(result.stats.githubItems, 20);
   assert.equal(result.stats.vulnEntries, 50);
@@ -213,7 +223,7 @@ test('合法：100 条主清单 + 50 条漏洞通过，统计口径正确', () =
   assert.equal(result.warnings.length, 0);
 });
 
-test('合法：候选不足时按实际条数、论文不足 40 仅覆盖全部、漏洞不足 50 均通过', () => {
+test('合法：候选不足时按实际条数通过，论文无固定篇数、漏洞不足 50 也通过', () => {
   const fixture = buildScenario({
     targetN: 5,
     frontierCount: 3,
@@ -224,7 +234,8 @@ test('合法：候选不足时按实际条数、论文不足 40 仅覆盖全部�
   const result = assertValid(fixture);
   assert.equal(result.stats.mainEntries, 5);
   assert.equal(result.stats.paperEntries, 2);
-  assert.equal(result.stats.paperMinimum, 2);
+  assert.equal(result.stats.paperAvailable, 2);
+  assert.equal(result.stats.paperMinimum, undefined);
   assert.equal(result.stats.githubItems, 2);
   assert.equal(result.stats.vulnEntries, 3);
   assert.equal(result.stats.vulnTarget, 3);
@@ -244,7 +255,8 @@ test('合法：N=0 的空日报结构通过（只有标题、数据说明与空�
   const result = assertValid(fixture);
   assert.equal(result.stats.mainEntries, 0);
   assert.equal(result.stats.targetN, 0);
-  assert.equal(result.stats.paperMinimum, 0);
+  assert.equal(result.stats.paperAvailable, 0);
+  assert.equal(result.stats.paperMinimum, undefined);
   assert.equal(result.stats.githubExpected, 0);
   assert.equal(result.stats.vulnEntries, 0);
 });
@@ -269,19 +281,36 @@ test('合法：GitHub G=13 与 G=0 均可；G=0 时不出现 GitHub 合集', () 
   assert.equal(r0.stats.mainEntries, 4);
 });
 
-test('主清单：缺条目或条目数不等于 raw.meta.targetN 时报错', () => {
-  const fixture = smallFixture();
-  const missingLast = fixture.report.replace(/\n\n5\. [\s\S]*?(?=\n\n> 数据说明：)/, '');
-  expectError(fixture, missingLast, /主清单条目数必须精确等于 raw\.meta\.targetN=5 条，当前实际为 4 条/);
+test('主清单：条目数不得超过 raw.meta.targetN；少于 targetN 但带不足说明可通过', () => {
+  const fewer = buildScenario({
+    targetN: 5,
+    mainCount: 4,
+    frontierCount: 3,
+    paperCount: 2,
+    githubCount: 2,
+    vulnCount: 3,
+  });
+  const fewerResult = assertValid(fewer);
+  assert.equal(fewerResult.stats.mainEntries, 4);
+  assert.equal(fewerResult.stats.targetN, 5);
+  assert.match(fewer.report, /候选不足 100 条，按实际收录 4 条，未凑数/);
 
   const tooMany = smallFixture();
   tooMany.raw.meta.targetN = 4;
-  expectError(tooMany, tooMany.report, /主清单条目数必须精确等于 raw\.meta\.targetN=4 条，当前实际为 5 条/);
+  expectError(
+    tooMany,
+    tooMany.report,
+    /主清单条目数不得超过 raw\.meta\.targetN=4 条（targetN 为条数上限，不是必须写满的配额），当前实际为 5 条/,
+  );
 
   const overLimit = smallFixture();
   overLimit.raw.meta.targetN = 101;
   const r = expectError(overLimit, overLimit.report, /targetN=101 超过主清单上限 100/);
-  assert.ok(r.errors.some((e) => /主清单条目数必须精确等于 raw\.meta\.targetN=101 条，当前实际为 5 条/.test(e)));
+  assert.equal(
+    r.errors.some((e) => /主清单条目数必须精确等于/.test(e)),
+    false,
+    '应只按上限判断，不应再要求恰好等于 targetN',
+  );
 });
 
 test('主清单：编号跳号、重复或断号时报错', () => {
@@ -291,45 +320,62 @@ test('主清单：编号跳号、重复或断号时报错', () => {
   expectError(fixture, fixture.report.replace('\n2. [', '\n7. ['), /主清单编号必须从 1 开始连续递增/);
 });
 
-test('论文：候选达到 40 篇至少选 40 篇；少于 40 时按 min(40,P) 自适应', () => {
+test('论文：不设最低篇数；targetN=100 时 M=99 且论文少于候选仍通过（带不足说明）', () => {
   const fixture = buildScenario({
     targetN: 100,
-    frontierCount: 61,
+    mainCount: 99,
+    frontierCount: 70,
     paperCount: 40,
-    githubCount: 0,
+    papersPicked: 30,
+    githubCount: 20,
     vulnCount: 1,
   });
-  const baseline = assertValid(fixture);
-  assert.equal(baseline.stats.paperEntries, 40);
-  assert.equal(baseline.stats.paperMinimum, 40);
+  const result = assertValid(fixture);
+  assert.equal(result.stats.targetN, 100);
+  assert.equal(result.stats.mainEntries, 99);
+  assert.equal(result.stats.paperEntries, 30);
+  assert.equal(result.stats.paperAvailable, 40);
+  assert.equal(result.stats.paperMinimum, undefined);
+  assert.match(fixture.report, /主清单共精选 99 条/);
+  assert.match(fixture.report, /候选不足 100 条，按实际收录 99 条，未凑数/);
 
-  const unusedFrontierUrl = fixture.raw.frontier[60].url;
-  const downgraded = fixture.report.replace(
-    /(1\. \[论文第 1 篇[^\]]*\]\()[^)]+\)/,
-    `$1${unusedFrontierUrl})`,
-  );
-  assert.notEqual(downgraded, fixture.report);
-  const r = expectError(fixture, downgraded, /主清单论文条目不足：.*只有 39 条.*min\(40, raw\.papers\.length\)=40 条/);
-  assert.equal(r.stats.paperEntries, 39);
-  assert.equal(r.stats.paperMinimum, 40);
-
-  const few = buildScenario({
+  const tooFew = buildScenario({
     targetN: 20,
+    mainCount: 12,
     frontierCount: 20,
     paperCount: 5,
+    papersPicked: 3,
     githubCount: 0,
     vulnCount: 1,
   });
-  const fewResult = assertValid(few);
-  assert.equal(fewResult.stats.paperEntries, 5);
-  assert.equal(fewResult.stats.paperMinimum, 5);
+  const fewerResult = assertValid(tooFew);
+  assert.equal(fewerResult.stats.paperEntries, 3);
+  assert.equal(fewerResult.stats.paperAvailable, 5);
+});
 
-  const fewDowngraded = few.report.replace(
-    /(1\. \[论文第 1 篇[^\]]*\]\()[^)]+\)/,
-    `$1${few.raw.frontier[19].url})`,
+test('论文：实际论文条目数不能超过 raw.papers 候选数（防止同篇材料重复计数）', () => {
+  const fixture = buildScenario({
+    targetN: 2,
+    mainCount: 2,
+    frontierCount: 1,
+    paperCount: 1,
+    papersPicked: 1,
+    githubCount: 0,
+    vulnCount: 0,
+  });
+  fixture.raw.papers[0].discussionUrl = 'https://arxiv.org/abs/2612.10001v2';
+  const duplicatedPaperUrl = fixture.report.replace(
+    fixture.raw.frontier[0].url,
+    fixture.raw.papers[0].discussionUrl,
   );
-  const r2 = expectError(few, fewDowngraded, /主清单论文条目不足：.*只有 4 条.*min\(40, raw\.papers\.length\)=5 条/);
-  assert.equal(r2.stats.paperEntries, 4);
+  assert.notEqual(duplicatedPaperUrl, fixture.report);
+  const r = expectError(
+    fixture,
+    duplicatedPaperUrl,
+    /主清单论文条目数 2 超过 raw\.papers 候选数 1，不得重复使用同一材料或把非论文写成论文/,
+  );
+  assert.equal(r.stats.paperEntries, 2);
+  assert.equal(r.stats.paperAvailable, 1);
 });
 
 test('GitHub 合集：顺序/名称、子项数量、中文说明、复制 raw、重复合集都会被拦截', () => {
@@ -422,6 +468,19 @@ test('正文质量启发式：过短、缺正文、无句末标点、英文标�
   expectError(fixture, taggedTitle, /标题不得带分类\/话题标签/);
 });
 
+test('占位文本仍失败：正文“信息不足/待核实/需查原文”等不能替代跳过候选', () => {
+  const fixture = smallFixture();
+  for (const phrase of [
+    '这一进展信息不足，需查原文后待核实。',
+    '具体细节材料未说明，暂不展开。',
+    '相关参数待核实。',
+  ]) {
+    const report = fixture.report.replace(FRONTIER_BODY, `${FRONTIER_BODY}${phrase}`);
+    assert.notEqual(report, fixture.report);
+    expectError(fixture, report, /占位或元话语/);
+  }
+});
+
 test('正文以井号话题标签开头（如 #DeClaude）仍按正文解析', () => {
   const fixture = smallFixture();
   const hashTagBody =
@@ -480,7 +539,7 @@ test('引用：主条目链接必须来自 raw；允许 raw 中的第二链接�
   assert.ok(rV.errors.some((e) => /至少需要一个指向 raw\.vulns 原始公告的链接/.test(e)));
 });
 
-test('数据说明：位置/缺失被检查；不足 100 条须说明，允许在开头或末尾说明', () => {
+test('数据说明：位置/缺失被检查；M<100 须有不足说明，允许在开头或末尾说明', () => {
   const fixture = smallFixture();
   const noMainNote = fixture.report.replace(/\n\n> 数据说明：[^\n]*\n\n## 漏洞情报/, '\n\n## 漏洞情报');
   expectError(fixture, noMainNote, /主清单末尾缺少数据说明/);
@@ -498,11 +557,57 @@ test('数据说明：位置/缺失被检查；不足 100 条须说明，允许�
   const routed = validateFixture(fixture, openingShortage);
   assert.deepEqual(routed.errors, [], routed.errors.join('\n'));
 
+  const openingInfoShortage = silentShortage.replace(
+    /(# AI 每日简报｜[^\n]+\n\n)/,
+    `$1今日部分材料信息不足，按实际收录 5 条，未凑数。\n\n`,
+  );
+  const routedInfo = validateFixture(fixture, openingInfoShortage);
+  assert.deepEqual(routedInfo.errors, [], routedInfo.errors.join('\n'));
+
   const inlineShortage = fixture.report.replace(
     /；候选不足 100 条[^。]*。/,
     '；今日合格候选只有 5 条，已全部收录，不凑数。',
   );
   assert.deepEqual(validateFixture(fixture, inlineShortage).errors, []);
+
+  const targetN100 = buildScenario({
+    targetN: 100,
+    mainCount: 99,
+    frontierCount: 70,
+    paperCount: 30,
+    papersPicked: 30,
+    githubCount: 20,
+    vulnCount: 1,
+  });
+  assert.deepEqual(assertValid(targetN100).errors, []);
+  const silentTargetN100 = targetN100.report.replace(/；候选不足 100 条[^。]*。/, '。');
+  expectError(
+    targetN100,
+    silentTargetN100,
+    /主清单实际收录 99 条（少于 100 条）.*须用一句平实说明交代候选不足或部分材料信息不足/,
+  );
+
+  const targetN50NoNote = buildScenario({
+    targetN: 50,
+    mainCount: 50,
+    frontierCount: 50,
+    paperCount: 0,
+    githubCount: 0,
+    vulnCount: 0,
+  }).report.replace(/；候选不足 100 条[^。]*。/, '。');
+  const targetN50Fixture = buildScenario({
+    targetN: 50,
+    mainCount: 50,
+    frontierCount: 50,
+    paperCount: 0,
+    githubCount: 0,
+    vulnCount: 0,
+  });
+  expectError(
+    targetN50Fixture,
+    targetN50NoNote,
+    /主清单实际收录 50 条（少于 100 条）.*须用一句平实说明交代候选不足或部分材料信息不足/,
+  );
 });
 
 test('漏洞：缺字段、非法枚举、缺 CVE、编号与数量错误、编造空 raw 都会报错', () => {
@@ -545,25 +650,7 @@ test('漏洞：缺字段、非法枚举、缺 CVE、编号与数量错误、编�
   expectError(empty, fabricated, /raw\.vulns 为空，不得编造漏洞条目/);
 });
 
-test('深度阈值回归：论文<40、正文<40汉字、GitHub子项<40汉字、漏洞是什么<20汉字都报错', () => {
-  const paperFixture = buildScenario({
-    targetN: 100,
-    frontierCount: 61,
-    paperCount: 40,
-    githubCount: 0,
-    vulnCount: 1,
-  });
-  const unusedFrontierUrl = paperFixture.raw.frontier[60].url;
-  const paperDowngraded = paperFixture.report.replace(
-    /(1\. \[论文第 1 篇[^\]]*\]\()[^)]+\)/,
-    `$1${unusedFrontierUrl})`,
-  );
-  expectError(
-    paperFixture,
-    paperDowngraded,
-    /主清单论文条目不足：.*只有 39 条.*min\(40, raw\.papers\.length\)=40 条/,
-  );
-
+test('深度阈值回归：正文<40汉字、GitHub子项<40汉字、漏洞是什么<20汉字都报错', () => {
   const bodyFixture = smallFixture();
   const shortBody = bodyFixture.report.replace(
     /(1\. \[[^\n]+\]\([^)]+\)\n)[^\n]+/,
@@ -626,6 +713,9 @@ test('CLI：默认读取 reports/YYYY-MM/YYYY_MM_DD.md，缺失时报错退出',
     assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
     assert.match(ok.stdout, /reports\/2026-12\/2026_12_30\.md/);
     assert.match(ok.stdout, /校验通过/);
+    assert.match(ok.stdout, /主清单=5\/5 条（上限）/);
+    assert.match(ok.stdout, /论文入选=2 篇\/候选 2 篇/);
+    assert.doesNotMatch(ok.stdout, /下限|paperMinimum/);
 
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-news-validate-empty-'));
     try {
@@ -679,12 +769,19 @@ test('CLI：REPORT_FILE 环境变量可覆盖默认路径', () => {
   }
 });
 
-test('SKILL 契约：新路径、min(40,P)、深度要求、G 动态、无旧模板', () => {
+test('SKILL 契约：动态条数上限、无论文配额、深度要求、G 动态、无旧模板', () => {
   const skillPath = path.join(REPO_ROOT, '.dsh', 'skills', 'ai-news-daily', 'SKILL.md');
   const skill = fs.readFileSync(skillPath, 'utf8');
   assert.ok(skill.split(/\r?\n/).length <= 180, 'SKILL.md 应不超过 180 行');
   assert.match(skill, /reports\/YYYY-MM\/YYYY_MM_DD\.md/);
-  assert.match(skill, /min\(40,\s*P\)/);
+  assert.match(skill, /条数上限/);
+  assert.match(skill, /M\s*≤\s*T/);
+  assert.match(skill, /M\s*<\s*100/);
+  assert.match(skill, /候选不足/);
+  assert.match(skill, /部分材料信息不足/);
+  assert.match(skill, /不设固定篇数/);
+  assert.match(skill, /直接跳过/);
+  assert.match(skill, /不设板块配额/);
   assert.match(skill, /GitHub 当日 AI 项目 Top \$?\{?G\}?/);
   assert.match(skill, /## 漏洞情报/);
   assert.match(skill, /参考资料/);
@@ -696,5 +793,8 @@ test('SKILL 契约：新路径、min(40,P)、深度要求、G 动态、无旧模
   assert.match(skill, /CSV/);
   assert.match(skill, /不生成任何单独文件/);
   assert.doesNotMatch(skill, /今日速览|重点深读|AI 前沿动态/);
-  assert.doesNotMatch(skill, /REQUIRED_H2|90\s*[–-]?\s*120\s*字|min\(20,\s*P\)/);
+  assert.doesNotMatch(
+    skill,
+    /REQUIRED_H2|90\s*[–-]?\s*120\s*字|min\(20,\s*P\)|min\(40|至少保留|不得低于|占比提高到|下限|必须输出\*\*恰好/,
+  );
 });

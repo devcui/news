@@ -10,10 +10,12 @@ const workflowText = await fs.readFile(path.join(ROOT, '.github', 'workflows', '
 function jobs() {
   const buildStart = workflowText.indexOf('\n  build:\n');
   const publishStart = workflowText.indexOf('\n  publish:\n');
-  assert.ok(buildStart > 0 && publishStart > buildStart, 'workflow 应包含 build 与 publish 两个 job');
+  const wechatStart = workflowText.indexOf('\n  wechat:\n');
+  assert.ok(buildStart > 0 && publishStart > buildStart && wechatStart > publishStart, 'workflow 应包含 build、publish 与 wechat 三个 job');
   return {
     build: workflowText.slice(buildStart, publishStart),
-    publish: workflowText.slice(publishStart),
+    publish: workflowText.slice(publishStart, wechatStart),
+    wechat: workflowText.slice(wechatStart),
   };
 }
 
@@ -26,14 +28,15 @@ function step(jobText, name) {
   return next < 0 ? rest : rest.slice(0, next);
 }
 
-test('workflow 拆分只读写内容的 build job 与只写发布的 publish job', () => {
-  const { build, publish } = jobs();
+test('workflow 拆分只读构建、只写发布与只读的公众号发布三个 job', () => {
+  const { build, publish, wechat } = jobs();
   assert.match(workflowText, /^permissions:\n  contents: read$/m);
   assert.match(build, /permissions:\n      contents: read/);
   assert.match(publish, /permissions:\n      contents: write/);
   assert.match(publish, /needs: build/);
   assert.match(publish, /needs\.build\.result == 'success' && needs\.build\.outputs\.exists != 'true'/);
-  assert.equal((workflowText.match(/persist-credentials: false/g) || []).length, 2);
+  assert.match(wechat, /permissions:\n      contents: read/);
+  assert.equal((workflowText.match(/persist-credentials: false/g) || []).length, 3);
   assert.equal((workflowText.match(/persist-credentials: true/g) || []).length, 0);
   const syncStep = step(build, 'Sync latest third-party skills');
   assert.doesNotMatch(syncStep, /GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY/);
@@ -70,4 +73,21 @@ test('发布 artifact 不携带 raw 调试材料，写 token 只出现在最终�
   assert.match(publishStep, /x-access-token:\$\{GITHUB_TOKEN\}/);
   const allSecrets = [...workflowText.matchAll(/secrets\.(GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY)/g)].map((match) => match[1]);
   assert.deepEqual(allSecrets.sort(), ['DSH_TOKEN', 'DSH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_TOKEN', 'GITHUB_TOKEN', 'NVD_API_KEY'].sort());
+});
+
+test('公众号步骤只在审计通过的构建成功且发布后运行，密钥只注入该步骤', () => {
+  const { build, wechat } = jobs();
+  assert.match(wechat, /needs: \[build, publish\]/);
+  assert.match(wechat, /needs\.build\.result == 'success' && needs\.publish\.result == 'success' && needs\.build\.outputs\.exists != 'true'/);
+  assert.match(wechat, /name: publish-bundle/);
+  const publishStep = step(wechat, 'Publish audited report to WeChat official account');
+  assert.match(publishStep, /WECHAT_APP_ID: \$\{\{ secrets\.APPID \}\}/);
+  assert.match(publishStep, /WECHAT_APP_SECRET: \$\{\{ secrets\.APPSECRET \}\}/);
+  assert.match(publishStep, /node scripts\/wechat-publish\.mjs --report "\$REPORT_FILE"/);
+  assert.doesNotMatch(publishStep, /GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY/);
+  const runPart = publishStep.slice(publishStep.indexOf('        run:'));
+  assert.doesNotMatch(runPart, /\$\{\{\s*secrets\./);
+  assert.doesNotMatch(build, /secrets\.APPID|secrets\.APPSECRET/);
+  const wechatSecrets = [...wechat.matchAll(/secrets\.(APPID|APPSECRET)/g)].map((match) => match[1]);
+  assert.deepEqual(wechatSecrets.sort(), ['APPID', 'APPSECRET']);
 });

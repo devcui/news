@@ -88,14 +88,7 @@ const DEFAULT_LIMITS = {
   githubReadmeMaxBytes: 2 * 1024 * 1024,
   githubTimeoutMs: 45000,
   targetTotal: 100,
-  targetPapers: 40,
-  minPapers: 30,
-  frontierPerFeed: 4,
-  frontierCclankCap: 12,
-  frontierHnCap: 10,
-  frontierQiitaCap: 5,
-  frontierPerLangFloor: 4,
-  maxPerSource: 4,
+  paperPoolTarget: 99,
   cclankTimeoutMs: 75000,
   rssTimeoutMs: 60000,
   feedPerFetchLimit: 3,
@@ -442,7 +435,7 @@ function isAiFrontierItem(item, options = {}) {
     : options;
   const exempt = aiExemptSet(exemptValue);
   if (exempt.has(String(item?.sourceId || '')) || exempt.has(String(item?.sourceName || ''))) return true;
-  return isAiRelated(String(item?.title || ''));
+  return isAiRelated(`${item?.title || ''} ${item?.summary || ''}`);
 }
 
 function bumpAiFiltered(stats, key, count = 1) {
@@ -461,17 +454,326 @@ function parseHeatValue(heat) {
   return match ? Math.max(0, Number(match[0])) : 0;
 }
 
-function candidateQuality(item, nowMs) {
-  const heat = Math.min(parseHeatValue(item.heat), 800);
-  let recency = 0;
-  if (item.publishedAt) {
-    const ageHours = Math.max(0, (nowMs - new Date(item.publishedAt).getTime()) / 3_600_000);
-    recency = ageHours <= 48 ? (48 - ageHours) / 4 : 0;
-  } else {
-    recency = 3;
+/* -------------------------------------------------------------------------- */
+/* Weighted candidate scoring (see config/weights.json)                       */
+/* -------------------------------------------------------------------------- */
+
+// Built-in fallback mirror of config/weights.json. A deployment can tune
+// config/weights.json without code changes; tests can pass a full/partial
+// weights object to selectWeightedReportCandidates().
+const DEFAULT_SELECTION_WEIGHTS = {
+  typeWeights: { frontier: 1.0, paper: 1.0 },
+  signals: {
+    frontier: { heat: 0.34, freshness: 0.24, summary: 0.22, sourceQuality: 0.20 },
+    paper: { quality: 0.30, hfUpvotes: 0.20, freshness: 0.20, summary: 0.18, sourceType: 0.12 },
+  },
+  normalization: {
+    heat: { cap: 300, commentsWeight: 1.5 },
+    paperQuality: { scoreCap: 15 },
+    hfUpvotes: { cap: 100 },
+    freshness: { frontierHalfLifeHours: 30, paperHalfLifeHours: 48, missing: 0.35 },
+    summary: { frontierFullChars: 800, paperFullChars: 1200 },
+  },
+  frontierSourceQuality: {
+    default: 0.65,
+    hackernews: 0.96,
+    devto: 0.68,
+    lobsters: 0.70,
+    ai_newsletters: 0.78,
+    aihot: 0.72,
+    import_ai: 0.80,
+    latentspace_ainews: 0.78,
+    'openai-news': 0.95,
+    deepmind: 0.94,
+    'hf-blog': 0.92,
+    'simon-willison': 0.90,
+    'mit-tech-review-ai': 0.88,
+    'verge-ai': 0.82,
+    'ars-ai': 0.82,
+    'techcrunch-ai': 0.80,
+    'import-ai': 0.80,
+    lesswrong: 0.75,
+    'alignment-forum': 0.72,
+    'devto-ai': 0.70,
+    qbitai: 0.78,
+    v2ex: 0.62,
+    sspai: 0.66,
+    'zenn-ai': 0.68,
+    'hatena-it': 0.68,
+    publickey: 0.72,
+    geeknews: 0.72,
+    byline: 0.66,
+    msr: 0.90,
+    'nvidia-blog': 0.86,
+    'apple-ml': 0.90,
+    bair: 0.90,
+    'aws-ml': 0.85,
+    'databricks-blog': 0.85,
+    ifanr: 0.72,
+    leiphone: 0.72,
+    tmtpost: 0.68,
+    'itmedia-aiplus': 0.72,
+    ainow: 0.72,
+    'qiita-ai': 0.68,
+    'kakao-tech': 0.68,
+    'naver-d2': 0.68,
+    'zdnet-kr': 0.66,
+  },
+  paperSourceType: {
+    default: 0.60,
+    'hf-trending': 1.0,
+    'hf-daily': 0.85,
+    hf: 0.80,
+    arxiv: 0.65,
+  },
+  diversity: {
+    languageMultipliers: { en: 1.0, zh: 1.05, ja: 1.05, ko: 1.05 },
+    defaultLanguageMultiplier: 1.0,
+  },
+};
+
+const SELECTION_FORMULA =
+  'score = 100 * typeWeights[type] * sum(effectiveSignals[type][signal] * normalizedSignal) * languageMultiplier(lang)';
+
+function finiteOr(value, fallback) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function clamp01(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+function firstFiniteNumber(...values) {
+  for (const value of values) {
+    if (value == null || value === '') continue;
+    const num = Number(value);
+    if (Number.isFinite(num)) return num;
   }
-  const summaryQuality = Math.min(800, String(item.summary || '').length) / 100;
-  return heat + recency + summaryQuality;
+  return null;
+}
+
+function positiveOr(value, fallback) {
+  const num = finiteOr(value, fallback);
+  return num > 0 ? num : fallback;
+}
+
+function weightMapKey(value) {
+  return String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function normalizeScoreMap(input, fallbackMap) {
+  const merged = { ...fallbackMap, ...(input && typeof input === 'object' ? input : {}) };
+  const out = {};
+  for (const [key, value] of Object.entries(merged)) {
+    if (key === 'description') continue;
+    const num = Number(value);
+    if (!Number.isFinite(num)) continue;
+    out[weightMapKey(key)] = clamp01(num);
+  }
+  if (!Object.prototype.hasOwnProperty.call(out, 'default')) {
+    out.default = clamp01(Number(fallbackMap.default ?? 0.65));
+  }
+  return out;
+}
+
+function lookupScoreMap(map, candidates, fallback) {
+  for (const candidate of candidates) {
+    const key = weightMapKey(candidate);
+    if (!key) continue;
+    if (Object.prototype.hasOwnProperty.call(map, key)) return map[key];
+  }
+  return Number.isFinite(Number(fallback)) ? clamp01(Number(fallback)) : 0;
+}
+
+export function resolveSelectionWeights(weights = {}) {
+  const source = weights && typeof weights === 'object' ? weights : {};
+  const d = DEFAULT_SELECTION_WEIGHTS;
+  const typeWeights = {
+    frontier: Math.max(0, finiteOr(source.typeWeights?.frontier, d.typeWeights.frontier)),
+    paper: Math.max(0, finiteOr(source.typeWeights?.paper, d.typeWeights.paper)),
+  };
+  const configuredSignals = {};
+  const signals = {};
+  for (const type of ['frontier', 'paper']) {
+    const keys = Object.keys(d.signals[type]);
+    const raw = source.signals?.[type] && typeof source.signals[type] === 'object' ? source.signals[type] : {};
+    configuredSignals[type] = {};
+    for (const key of keys) {
+      configuredSignals[type][key] = Math.max(0, finiteOr(raw[key], d.signals[type][key]));
+    }
+    const sum = keys.reduce((total, key) => total + configuredSignals[type][key], 0);
+    signals[type] = {};
+    for (const key of keys) {
+      signals[type][key] = sum > 0 ? configuredSignals[type][key] / sum : 0;
+    }
+  }
+  const n = source.normalization && typeof source.normalization === 'object' ? source.normalization : {};
+  const normalization = {
+    heat: {
+      cap: positiveOr(n.heat?.cap, d.normalization.heat.cap),
+      commentsWeight: Math.max(0, finiteOr(n.heat?.commentsWeight, d.normalization.heat.commentsWeight)),
+    },
+    paperQuality: {
+      scoreCap: positiveOr(n.paperQuality?.scoreCap, d.normalization.paperQuality.scoreCap),
+    },
+    hfUpvotes: {
+      cap: positiveOr(n.hfUpvotes?.cap, d.normalization.hfUpvotes.cap),
+    },
+    freshness: {
+      frontierHalfLifeHours: positiveOr(n.freshness?.frontierHalfLifeHours, d.normalization.freshness.frontierHalfLifeHours),
+      paperHalfLifeHours: positiveOr(n.freshness?.paperHalfLifeHours, d.normalization.freshness.paperHalfLifeHours),
+      missing: clamp01(finiteOr(n.freshness?.missing, d.normalization.freshness.missing)),
+    },
+    summary: {
+      frontierFullChars: positiveOr(n.summary?.frontierFullChars, d.normalization.summary.frontierFullChars),
+      paperFullChars: positiveOr(n.summary?.paperFullChars, d.normalization.summary.paperFullChars),
+    },
+  };
+  const frontierSourceQuality = normalizeScoreMap(source.frontierSourceQuality, d.frontierSourceQuality);
+  const paperSourceType = normalizeScoreMap(source.paperSourceType, d.paperSourceType);
+  const rawLanguages = source.diversity?.languageMultipliers && typeof source.diversity.languageMultipliers === 'object'
+    ? source.diversity.languageMultipliers
+    : {};
+  const languageMultipliers = {};
+  for (const [key, value] of Object.entries({ ...d.diversity.languageMultipliers, ...rawLanguages })) {
+    const num = Number(value);
+    if (Number.isFinite(num) && num >= 0) languageMultipliers[langKey(key)] = num;
+  }
+  const defaultLanguageMultiplier = Math.max(
+    0,
+    finiteOr(source.diversity?.defaultLanguageMultiplier, d.diversity.defaultLanguageMultiplier),
+  );
+  return {
+    formula: SELECTION_FORMULA,
+    typeWeights,
+    signals,
+    configuredSignals,
+    normalization,
+    frontierSourceQuality,
+    paperSourceType,
+    diversity: { languageMultipliers, defaultLanguageMultiplier },
+  };
+}
+
+async function loadSelectionWeights(root, options = {}) {
+  if (options.weights && typeof options.weights === 'object') {
+    return { weights: resolveSelectionWeights(options.weights), source: 'runCollect(options.weights)' };
+  }
+  const candidates = [path.join(root, 'config', 'weights.json'), path.join(ROOT, 'config', 'weights.json')];
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(candidate, 'utf8'));
+      return {
+        weights: resolveSelectionWeights(parsed),
+        source: candidate.startsWith(path.join(root, 'config')) ? 'config/weights.json' : `${path.relative(ROOT, candidate)} (fallback)`,
+      };
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
+  return { weights: resolveSelectionWeights({}), source: 'built-in-defaults' };
+}
+
+function parseTimeMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (!value) return null;
+  const parsed = Date.parse(String(value));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function freshnessSignal(value, nowMs, halfLifeHours, missing) {
+  const timeMs = parseTimeMs(value);
+  if (timeMs == null) return missing;
+  const ageHours = Math.max(0, (nowMs - timeMs) / 3_600_000);
+  return clamp01(2 ** (-ageHours / halfLifeHours));
+}
+
+function languageMultiplierFor(weights, lang) {
+  const key = langKey(lang || 'other');
+  const map = weights.diversity.languageMultipliers;
+  if (Object.prototype.hasOwnProperty.call(map, key)) return map[key];
+  return weights.diversity.defaultLanguageMultiplier;
+}
+
+function buildScoreEntry(type, item, signals, weights, lang) {
+  const signalWeights = weights.signals[type];
+  let weightedSum = 0;
+  for (const [key, value] of Object.entries(signalWeights)) weightedSum += value * (signals[key] || 0);
+  const baseScore = 100 * weightedSum;
+  const typeWeight = weights.typeWeights[type];
+  const languageMultiplier = languageMultiplierFor(weights, lang);
+  return {
+    type,
+    item,
+    score: baseScore * typeWeight * languageMultiplier,
+    baseScore,
+    typeWeight,
+    languageMultiplier,
+    language: langKey(lang || 'other'),
+    signals,
+  };
+}
+
+/**
+ * Pure scorer for one frontier/news candidate. Normalized signals are all
+ * 0..1; the final score is 0..100 * typeWeight * languageMultiplier.
+ */
+export function scoreFrontierCandidate(item, options = {}) {
+  const weights = options.resolvedWeights || resolveSelectionWeights(options.weights || {});
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const nowMs = now.getTime();
+  const norm = weights.normalization;
+  const primaryEngagement = firstFiniteNumber(item?.points, item?.reactions);
+  const baseEngagement = primaryEngagement != null ? primaryEngagement : parseHeatValue(item?.heat);
+  const comments = Math.max(0, firstFiniteNumber(item?.comments, item?.num_comments, item?.commentCount) ?? 0);
+  const engagement = Math.max(0, baseEngagement) + norm.heat.commentsWeight * comments;
+  const heat = clamp01(Math.log1p(Math.min(engagement, norm.heat.cap)) / Math.log1p(norm.heat.cap));
+  const freshness = freshnessSignal(
+    item?.publishedAt ?? item?.time,
+    nowMs,
+    norm.freshness.frontierHalfLifeHours,
+    norm.freshness.missing,
+  );
+  const summary = clamp01(String(item?.summary || '').length / norm.summary.frontierFullChars);
+  const sourceQuality = lookupScoreMap(
+    weights.frontierSourceQuality,
+    [item?.sourceId, item?.sourceName, item?.kind],
+    weights.frontierSourceQuality.default,
+  );
+  const signals = { heat, freshness, summary, sourceQuality };
+  return buildScoreEntry('frontier', item, signals, weights, item?.lang);
+}
+
+/**
+ * Pure scorer for one paper candidate. Normalized signals are all 0..1; the
+ * final score is 0..100 * typeWeight * languageMultiplier.
+ */
+export function scorePaperCandidate(paper, options = {}) {
+  const weights = options.resolvedWeights || resolveSelectionWeights(options.weights || {});
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const nowMs = now.getTime();
+  const norm = weights.normalization;
+  const quality = clamp01(Math.max(0, finiteOr(paper?.score, 0)) / norm.paperQuality.scoreCap);
+  const upvotes = Math.max(0, firstFiniteNumber(paper?.hf_upvotes, paper?.upvotes) ?? 0);
+  const hfUpvotes = upvotes > 0
+    ? clamp01(Math.log1p(Math.min(upvotes, norm.hfUpvotes.cap)) / Math.log1p(norm.hfUpvotes.cap))
+    : 0;
+  const freshness = freshnessSignal(
+    paper?.publishedAt ?? paper?.paperDate,
+    nowMs,
+    norm.freshness.paperHalfLifeHours,
+    norm.freshness.missing,
+  );
+  const summary = clamp01(String(paper?.summary ?? paper?.abstract ?? '').length / norm.summary.paperFullChars);
+  const sourceType = lookupScoreMap(
+    weights.paperSourceType,
+    [paper?.source, paper?.sourceId],
+    weights.paperSourceType.default,
+  );
+  const signals = { quality, hfUpvotes, freshness, summary, sourceType };
+  return buildScoreEntry('paper', paper, signals, weights, paper?.lang || 'en');
 }
 
 /* -------------------------------------------------------------------------- */
@@ -927,7 +1229,7 @@ export function normalizeCclankItem(raw, sourceConfig = {}, options = {}) {
   if (!title || !/^https?:\/\//i.test(url)) return null;
   const summaryRaw = raw.summary ?? raw.description ?? raw.content ?? raw.text ?? raw.excerpt ?? '';
   const summary = cleanText(summaryRaw, 800);
-  if (spec?.aiExempt !== true && !isAiRelated(title)) {
+  if (spec?.aiExempt !== true && !isAiRelated(`${title} ${summary}`)) {
     bumpAiFiltered(options.stats, 'cclank');
     return null;
   }
@@ -936,6 +1238,7 @@ export function normalizeCclankItem(raw, sourceConfig = {}, options = {}) {
   const timeMs = publishedAt ? new Date(publishedAt).getTime() : now.getTime();
   const heatRaw = raw.heat ?? raw.points ?? raw.reactions ?? raw.score ?? '';
   const heat = typeof heatRaw === 'number' ? String(heatRaw) : String(heatRaw || '').trim();
+  const comments = firstFiniteNumber(raw.comments, raw.num_comments, raw.commentCount);
   const tags = Array.isArray(raw.tags)
     ? raw.tags.map(String).filter(Boolean)
     : typeof raw.tags === 'string' && raw.tags.trim()
@@ -955,6 +1258,7 @@ export function normalizeCclankItem(raw, sourceConfig = {}, options = {}) {
     heat,
     ...(hnUrl && key === 'hackernews' ? { discussionUrl: hnUrl } : {}),
     ...(tags ? { tags } : {}),
+    ...(comments != null ? { comments } : {}),
     contentStatus: summary ? 'summary_only' : 'pending',
   };
 }
@@ -1005,13 +1309,14 @@ export function normalizeRssItem(raw, feeds, options = {}) {
   const url = String(raw.url || raw.link || '').trim();
   if (!title || !/^https?:\/\//i.test(url)) return null;
   const summary = cleanText(raw.summary ?? raw.description ?? raw.content ?? '', 800);
-  if (feed?.aiExempt !== true && !isAiRelated(title)) {
+  if (feed?.aiExempt !== true && !isAiRelated(`${title} ${summary}`)) {
     bumpAiFiltered(options.stats, 'rss');
     return null;
   }
   const publishedRaw = raw.time ?? raw.publishedAt ?? raw.pubDate ?? raw.date ?? null;
   const publishedAt = parseRelativeTime(publishedRaw, now);
   const timeMs = publishedAt ? new Date(publishedAt).getTime() : now.getTime();
+  const comments = firstFiniteNumber(raw.comments, raw.num_comments, raw.commentCount);
   if (feed) {
     const lookback = Number(feed.lookbackDays) > 0 ? Number(feed.lookbackDays) : (options.limits?.feedLookbackDefault ?? 7);
     if (publishedAt && !withinLookback(publishedAt, lookback, reportDate)) return null;
@@ -1027,6 +1332,7 @@ export function normalizeRssItem(raw, feeds, options = {}) {
       publishedAt,
       time: timeMs,
       heat: raw.heat != null ? String(raw.heat) : (raw.bookmarkCount ? `${raw.bookmarkCount} 用户收藏` : ''),
+      ...(comments != null ? { comments } : {}),
       contentStatus: summary ? 'summary_only' : 'pending',
     };
   }
@@ -1044,6 +1350,7 @@ export function normalizeRssItem(raw, feeds, options = {}) {
     publishedAt,
     time: timeMs,
     heat: raw.heat != null ? String(raw.heat) : '',
+    ...(comments != null ? { comments } : {}),
     contentStatus: summary ? 'summary_only' : 'pending',
   };
 }
@@ -1157,140 +1464,217 @@ export function selectPaperCandidates(papers, options = {}) {
   return unseen;
 }
 
-/**
- * Pick final frontier candidates with per-source caps, language floors and
- * source-rotating round robin. `deduper` is shared with papers so any URL/title
- * already accepted (or in seen history) is skipped and never consumes a slot.
- */
-export function selectFrontierCandidates(items, options = {}) {
-  const deduper = options.deduper || createDeduper({ seen: {} });
-  const limits = { ...DEFAULT_LIMITS, ...(options.limits || {}) };
-  const limit = Number.isFinite(Number(options.limit))
-    ? Math.max(0, Math.floor(Number(options.limit)))
-    : limits.targetTotal;
-  if (limit <= 0) return [];
-  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
-  const nowMs = now.getTime();
-  const perFeed = Math.max(1, Math.floor(Number(limits.frontierPerFeed) || 4));
-  const cclankCap = Math.max(perFeed, Math.floor(Number(limits.frontierCclankCap) || 12));
-  const hnCap = Math.max(1, Math.floor(Number(limits.frontierHnCap) || 10));
-  const qiitaCap = Math.max(1, Math.floor(Number(limits.frontierQiitaCap) || 5));
-  const cclankCommunityKeys = new Set(['devto', 'ai_newsletters']);
-  const floor = Math.max(0, Math.min(limit, Math.floor(Number(limits.frontierPerLangFloor ?? 4))));
+function roundScore(value, digits = 4) {
+  const num = Number(value);
+  return Number.isFinite(num) ? Number(num.toFixed(digits)) : 0;
+}
 
-  const queued = [];
-  for (let index = 0; index < asArray(items).length; index += 1) {
-    const item = items[index];
+function normalizedTargetTotal(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 100;
+  return Math.min(100, Math.max(0, Math.floor(num)));
+}
+
+function isRejectedByDeduper(deduper, item) {
+  if (!deduper) return false;
+  const status = deduper.inspect(item).status;
+  return status === 'seen' || status === 'same-run';
+}
+
+/**
+ * Score and rank every eligible, unseen frontier candidate. No per-source cap,
+ * language floor, or acceptance happens here; the candidate stays in the pool
+ * until the global weighted selection decides whether to accept it.
+ */
+export function buildFrontierCandidatePool(items, options = {}) {
+  const weights = options.resolvedWeights || resolveSelectionWeights(options.weights || {});
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const deduper = options.deduper || createDeduper({ seen: {} });
+  const poolHashes = new Set();
+  const poolTitles = new Set();
+  const pool = [];
+  const input = asArray(items);
+  for (let originalIndex = 0; originalIndex < input.length; originalIndex += 1) {
+    const item = input[originalIndex];
     if (!item || typeof item !== 'object') continue;
     if (!item.title || !item.url || !/^https?:\/\//i.test(String(item.url))) continue;
     if (!isAiFrontierItem(item, { aiExemptSources: options.aiExemptSources })) {
       bumpAiFiltered(options.stats, 'frontier');
       continue;
     }
-    const sourceKey = String(item.sourceId || item.sourceName || 'unknown');
-    const lang = langKey(item.lang);
-    queued.push({ item, index, lang, sourceKey, sourceName: String(item.sourceName || ''), quality: candidateQuality(item, nowMs) });
+    if (isRejectedByDeduper(deduper, item)) continue;
+    const hashes = itemHashes(item);
+    if (hashes.some((hash) => poolHashes.has(hash))) continue;
+    const title = normalizeTitle(item.title);
+    if (title && poolTitles.has(title)) continue;
+    for (const hash of hashes) poolHashes.add(hash);
+    if (title) poolTitles.add(title);
+    const entry = scoreFrontierCandidate(item, { resolvedWeights: weights, now });
+    entry.originalIndex = originalIndex;
+    pool.push(entry);
   }
+  pool.sort((a, b) => b.score - a.score || a.originalIndex - b.originalIndex);
+  return pool;
+}
 
-  const queuesByLang = new Map();
-  for (const entry of queued) {
-    if (!queuesByLang.has(entry.lang)) queuesByLang.set(entry.lang, new Map());
-    const bySource = queuesByLang.get(entry.lang);
-    if (!bySource.has(entry.sourceKey)) bySource.set(entry.sourceKey, []);
-    bySource.get(entry.sourceKey).push(entry);
+/**
+ * Score and rank every unseen, unique paper candidate. No acceptance happens
+ * here; papers that are not selected never enter seen state.
+ */
+export function buildPaperCandidatePool(papers, options = {}) {
+  const weights = options.resolvedWeights || resolveSelectionWeights(options.weights || {});
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const deduper = options.deduper || createDeduper({ seen: {} });
+  const poolHashes = new Set();
+  const poolTitles = new Set();
+  const pool = [];
+  const input = asArray(papers);
+  for (let originalIndex = 0; originalIndex < input.length; originalIndex += 1) {
+    const paper = input[originalIndex];
+    if (!paper || typeof paper !== 'object') continue;
+    if (!paper.title || !paper.url || !/^https?:\/\//i.test(String(paper.url))) continue;
+    if (isRejectedByDeduper(deduper, paper)) continue;
+    const hashes = itemHashes(paper);
+    if (hashes.some((hash) => poolHashes.has(hash))) continue;
+    const title = normalizeTitle(paper.title);
+    if (title && poolTitles.has(title)) continue;
+    for (const hash of hashes) poolHashes.add(hash);
+    if (title) poolTitles.add(title);
+    const entry = scorePaperCandidate(paper, { resolvedWeights: weights, now });
+    entry.originalIndex = originalIndex;
+    pool.push(entry);
   }
-  const queues = new Map();
-  for (const [lang, bySource] of queuesByLang.entries()) {
-    const list = [];
-    for (const [sourceKey, entries] of bySource.entries()) {
-      entries.sort((a, b) => b.quality - a.quality || b.index - a.index || (a.item.time > b.item.time ? -1 : 1));
-      list.push({ key: sourceKey, name: entries[0].sourceName, items: entries, pos: 0 });
-    }
-    list.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    queues.set(lang, list);
-  }
+  pool.sort((a, b) => b.score - a.score || a.originalIndex - b.originalIndex);
+  return pool;
+}
 
-  const selected = [];
-  const selectedBySource = new Map();
-  const selectedByLang = new Map();
-  const capFor = (queue) => {
-    const key = queue.key.toLowerCase();
-    const name = queue.name.toLowerCase();
-    if (key === 'hackernews' || key === 'hacker-news' || key === 'hn' || key === 'hacker news') return hnCap;
-    if (key.includes('qiita') || name.includes('qiita')) return qiitaCap;
-    // Dev.to and AI Newsletters are large non-RSS cclank pools, not OPML feeds.
-    // Keep them bounded per source but allow more than an RSS feed's 4 so a
-    // day with thin RSS output can still reach the frontier target. OPML feeds
-    // (including devto-ai etc.), HN and Qiita caps are unchanged.
-    if (cclankCommunityKeys.has(key)) return cclankCap;
-    return perFeed;
+/**
+ * Convenience API: return the frontier items that would enter the weighted
+ * pool, already AI-filtered, unseen and de-duplicated, highest score first.
+ * No seen state is written; global selection is selectWeightedReportCandidates.
+ */
+export function selectFrontierCandidates(items, options = {}) {
+  const pool = buildFrontierCandidatePool(items, options);
+  const limit = Number.isFinite(Number(options.limit))
+    ? Math.max(0, Math.floor(Number(options.limit)))
+    : pool.length;
+  return pool.slice(0, limit).map((entry) => entry.item);
+}
+
+/**
+ * Global weighted selection. The GitHub Top20 bundle, when present, is one
+ * mandatory entry. Every remaining frontier/paper candidate competes by its
+ * normalized score for the remaining slots (up to 100 total). Only accepted
+ * candidates enter editorialDeduper; unselected candidates stay untouched so
+ * they remain available next run. No candidate count ever throws.
+ */
+export function selectWeightedReportCandidates(options = {}) {
+  const weights = options.resolvedWeights || resolveSelectionWeights(options.weights || {});
+  const now = options.now instanceof Date ? options.now : new Date(options.now || Date.now());
+  const deduper = options.deduper || createDeduper({ seen: {} });
+  const targetTotal = normalizedTargetTotal(options.targetTotal);
+  const bundles = asArray(options.githubTop20 ?? options.githubBundle).filter(Boolean);
+  const githubSlot = targetTotal > 0 && bundles.length > 0 ? 1 : 0;
+  const githubTop20 = githubSlot ? [bundles[0]] : [];
+  const frontierPool = buildFrontierCandidatePool(options.frontier || [], {
+    resolvedWeights: weights,
+    now,
+    deduper,
+    stats: options.stats,
+    aiExemptSources: options.aiExemptSources,
+  });
+  const paperPool = buildPaperCandidatePool(options.papers || [], {
+    resolvedWeights: weights,
+    now,
+    deduper,
+  });
+  const combined = [
+    ...frontierPool.map((entry, index) => ({ ...entry, typeOrder: 0, poolIndex: index })),
+    ...paperPool.map((entry, index) => ({ ...entry, typeOrder: 1, poolIndex: index })),
+  ].sort((a, b) => b.score - a.score || a.typeOrder - b.typeOrder || a.poolIndex - b.poolIndex);
+  combined.forEach((entry, index) => {
+    entry.rank = index + 1;
+    entry.selected = false;
+  });
+
+  const competitiveSlots = Math.max(0, targetTotal - githubSlot);
+  const selectedFrontier = [];
+  const selectedPapers = [];
+  let cutoffEntry = null;
+  for (const entry of combined) {
+    if (selectedFrontier.length + selectedPapers.length >= competitiveSlots) break;
+    const result = deduper.accept(entry.item);
+    if (!result.accepted) continue;
+    entry.selected = true;
+    if (entry.type === 'frontier') selectedFrontier.push(entry.item);
+    else selectedPapers.push(entry.item);
+    cutoffEntry = entry;
+  }
+  const firstUnselectedEntry = combined.find((entry) => !entry.selected) || null;
+  const describeEntry = (entry) => (entry
+    ? { rank: entry.rank, score: roundScore(entry.score, 3), type: entry.type, id: entry.item.id, title: entry.item.title }
+    : null);
+  const githubItems = githubTop20[0]?.items?.length ?? 0;
+  const selectedCount = githubSlot + selectedFrontier.length + selectedPapers.length;
+  const ranking = combined.map((entry) => ({
+    rank: entry.rank,
+    type: entry.type,
+    id: entry.item.id,
+    title: entry.item.title,
+    url: entry.item.url,
+    sourceId: entry.item.sourceId ?? null,
+    lang: entry.item.lang ?? null,
+    score: roundScore(entry.score, 3),
+    baseScore: roundScore(entry.baseScore, 3),
+    typeWeight: entry.typeWeight,
+    languageMultiplier: entry.languageMultiplier,
+    signals: Object.fromEntries(Object.entries(entry.signals).map(([key, value]) => [key, roundScore(value, 4)])),
+    selected: entry.selected,
+  }));
+  const selection = {
+    method: 'weighted-global-sort',
+    weightsSource: options.weightsSource || 'runCollect(options.weights)',
+    targetTotal,
+    githubPolicy: 'mandatory-single-bundle-when-available',
+    githubAvailable: bundles.length > 0,
+    competitiveSlots,
+    pool: {
+      frontier: frontierPool.length,
+      papers: paperPool.length,
+      candidates: frontierPool.length + paperPool.length,
+      frontierInput: asArray(options.frontier).length,
+      paperInput: asArray(options.papers).length,
+      githubBundles: bundles.length,
+      githubItems,
+    },
+    selected: {
+      frontier: selectedFrontier.length,
+      papers: selectedPapers.length,
+      githubTop20: githubTop20.length,
+      githubItems,
+      total: selectedCount,
+    },
+    cutoff: describeEntry(cutoffEntry),
+    firstUnselected: describeEntry(firstUnselectedEntry),
+    weights: {
+      formula: weights.formula,
+      typeWeights: weights.typeWeights,
+      effectiveSignals: weights.signals,
+      configuredSignals: weights.configuredSignals,
+      normalization: weights.normalization,
+      frontierSourceQuality: weights.frontierSourceQuality,
+      paperSourceType: weights.paperSourceType,
+      diversity: weights.diversity,
+    },
+    ranking,
   };
-  const isRejected = (item) => {
-    const status = deduper.inspect(item).status;
-    return status === 'seen' || status === 'same-run';
+  return {
+    targetTotal,
+    frontier: selectedFrontier,
+    papers: selectedPapers,
+    githubTop20,
+    selection,
   };
-
-  const pickOne = (lang) => {
-    const list = queues.get(lang) || [];
-    for (;;) {
-      const available = [];
-      for (const queue of list) {
-        const used = selectedBySource.get(queue.key) || 0;
-        if (used >= capFor(queue)) continue;
-        while (queue.pos < queue.items.length && isRejected(queue.items[queue.pos].item)) queue.pos += 1;
-        if (queue.pos >= queue.items.length) continue;
-        available.push(queue);
-      }
-      if (available.length === 0) return null;
-      available.sort((a, b) => {
-        const usedA = selectedBySource.get(a.key) || 0;
-        const usedB = selectedBySource.get(b.key) || 0;
-        if (usedA !== usedB) return usedA - usedB;
-        const entryA = a.items[a.pos];
-        const entryB = b.items[b.pos];
-        if (entryA.quality !== entryB.quality) return entryB.quality - entryA.quality;
-        if (entryA.index !== entryB.index) return entryA.index - entryB.index;
-        return a.key < b.key ? -1 : 1;
-      });
-      const queue = available[0];
-      const entry = queue.items[queue.pos];
-      queue.pos += 1;
-      const result = deduper.accept(entry.item);
-      if (!result.accepted) continue;
-      selectedBySource.set(queue.key, (selectedBySource.get(queue.key) || 0) + 1);
-      selectedByLang.set(lang, (selectedByLang.get(lang) || 0) + 1);
-      selected.push(entry.item);
-      return entry.item;
-    }
-  };
-
-  // 1. Language floors: try to guarantee en/zh/ja/ko presence before filling.
-  for (const lang of LANG_PRIORITY) {
-    if (!queues.has(lang)) continue;
-    while (selected.length < limit && (selectedByLang.get(lang) || 0) < floor) {
-      if (!pickOne(lang)) break;
-    }
-  }
-
-  // 2. Fill remaining slots by round-robin across languages (least selected
-  //    first), rotating sources inside each language by current usage.
-  const allLangs = [...queues.keys()];
-  const langOrder = (lang) => {
-    const pos = LANG_PRIORITY.indexOf(lang);
-    return pos >= 0 ? pos : LANG_PRIORITY.length;
-  };
-  while (selected.length < limit) {
-    const order = allLangs
-      .slice()
-      .sort((a, b) => (selectedByLang.get(a) || 0) - (selectedByLang.get(b) || 0) || langOrder(a) - langOrder(b));
-    let progressed = false;
-    for (const lang of order) {
-      if (selected.length >= limit) break;
-      if (pickOne(lang)) progressed = true;
-    }
-    if (!progressed) break;
-  }
-  return selected;
 }
 
 /**
@@ -1936,12 +2320,27 @@ async function collectPapers(ctx) {
     primaryError = cmdResult.error || `exit code ${cmdResult.code}`;
   }
   const primaryNormalized = primaryRows.map((row) => normalizePaperRow(row, { now: ctx.now })).filter(Boolean);
+  // The script's --candidates-output is the wider pool (e.g. 60 × 3 days).
+  // Use it when the primary output's unseen rows alone are thinner than the
+  // configured pool target, so papers compete at full strength in the global
+  // weighted selection.
+  let candidateFileNormalized = [];
+  const candidateData = await readJsonFileIfExists(ctx.paths.papersCandidates);
+  if (candidateData != null) {
+    candidateFileNormalized = extractRows(candidateData)
+      .map((row) => normalizePaperRow(row, { now: ctx.now }))
+      .filter(Boolean);
+  }
   let unseen = selectPaperCandidates(primaryNormalized, { seen: ctx.seenMap });
+  const poolTargetRaw = Number(limits.paperPoolTarget);
+  const poolTarget = Number.isFinite(poolTargetRaw) ? Math.max(0, Math.floor(poolTargetRaw)) : 99;
+  if (unseen.length < poolTarget && candidateFileNormalized.length > 0) {
+    unseen = selectPaperCandidates([...primaryNormalized, ...candidateFileNormalized], { seen: ctx.seenMap });
+  }
   let usedFallback = false;
   let fallbackError = '';
-  const minPapers = Math.max(1, Math.floor(Number(limits.minPapers) || 30));
-  const targetPapers = Math.max(minPapers, Math.floor(Number(limits.targetPapers) || 40));
-  if (unseen.length < minPapers) {
+  const warnings = [];
+  if (unseen.length < poolTarget) {
     usedFallback = true;
     const settled = await Promise.allSettled([fetchHfFallback(ctx), fetchArxivFallback(ctx)]);
     const fallbackRows = settled.filter((result) => result.status === 'fulfilled').flatMap((result) => result.value);
@@ -1949,20 +2348,29 @@ async function collectPapers(ctx) {
       .filter((result) => result.status === 'rejected')
       .map((result) => result.reason?.message || String(result.reason))
       .join('; ');
+    if (fallbackError) warnings.push(`论文回退部分不可用：${fallbackError}`);
     const fallbackNormalized = fallbackRows.map((row) => normalizePaperRow(row, { now: ctx.now })).filter(Boolean);
-    unseen = selectPaperCandidates([...primaryNormalized, ...fallbackNormalized], { seen: ctx.seenMap });
+    if (fallbackNormalized.length > 0) {
+      unseen = selectPaperCandidates(
+        [...primaryNormalized, ...candidateFileNormalized, ...fallbackNormalized],
+        { seen: ctx.seenMap },
+      );
+    }
   }
-  if (unseen.length < minPapers) {
-    const detail = [primaryError, fallbackError].filter(Boolean).join('; ');
-    throw new Error(`论文候选不足：至少需要 ${minPapers} 篇，去重与未见过滤后仅有 ${unseen.length} 篇${detail ? `（${detail}）` : ''}`);
+  if (unseen.length < poolTarget) {
+    warnings.push(`论文候选池不足 ${poolTarget} 篇：去重与未见过滤后仅有 ${unseen.length} 篇，按实际可用数量参与全局评分。`);
   }
-  const selected = unseen.slice(0, targetPapers);
-  for (const paper of selected) ctx.editorialDeduper.accept(paper);
-  const status = usedFallback ? 'fallback' : 'ok';
-  const error = usedFallback ? (primaryError || fallbackError || 'paper fallback used') : '';
+  // Do not accept here: only papers chosen by global weighted selection are
+  // entered into editorialDeduper / seen state by selectWeightedReportCandidates.
+  const candidates = unseen.slice(0, poolTarget);
+  const status = usedFallback ? (candidates.length > 0 ? 'fallback' : 'error') : (primaryError ? 'error' : 'ok');
+  const error = [primaryError, fallbackError, ...warnings].filter(Boolean).join('; ');
   return {
-    papers: selected,
-    status: makeSourceStatus('papers', 'Daily Papers (HF/arXiv)', 'en', status, selected.length, { ...(error ? { error } : {}), ...(usedFallback ? { fallback: true } : {}) }),
+    papers: candidates,
+    status: makeSourceStatus('papers', 'Daily Papers (HF/arXiv)', 'en', status, candidates.length, {
+      ...(error ? { error } : {}),
+      ...(usedFallback ? { fallback: true } : {}),
+    }),
   };
 }
 
@@ -2228,6 +2636,7 @@ export async function runCollect(options = {}) {
   validateReportDate(reportDate);
   const childEnv = safeChildEnv(env, { REPORT_DATE: reportDate });
   const limits = { ...DEFAULT_LIMITS, ...(configValue.limits || {}) };
+  const weightsLoad = await loadSelectionWeights(root, options);
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const logger = options.logger || console;
   const paths = getRunPaths(root, reportDate);
@@ -2262,6 +2671,8 @@ export async function runCollect(options = {}) {
     githubDeduper: createDeduper({ seen: seenMap }),
     aiFiltered: { rss: 0, cclank: 0, frontier: 0 },
     aiExemptSources: resolveAiExemptSources(configValue),
+    selectionWeights: weightsLoad.weights,
+    weightsSource: weightsLoad.source,
   };
 
   const invoke = commandInvoker(ctx);
@@ -2291,23 +2702,28 @@ export async function runCollect(options = {}) {
   // GitHub Search + README enrichment is independent from editorial dedupe.
   const githubResult = await collectGithub(ctx, trendingResult);
 
-  const githubSlot = githubResult.bundle ? 1 : 0;
-  const targetTotal = Math.max(1, Math.floor(Number(limits.targetTotal) || 100));
-  const targetPapers = Math.max(1, Math.floor(Number(limits.targetPapers) || 40));
-  const paperCount = paperResult.papers.length;
-  const frontierTarget = Math.max(0, targetTotal - paperCount - githubSlot);
-  const frontierPool = [...cclankResult.items, ...rssResult.items];
-  const frontier = selectFrontierCandidates(frontierPool, {
-    limit: frontierTarget,
-    limits,
+  const targetTotal = normalizedTargetTotal(limits.targetTotal);
+  const frontierInput = [...cclankResult.items, ...rssResult.items];
+  const githubTop20Input = githubResult.bundle ? [githubResult.bundle] : [];
+  const selectionResult = selectWeightedReportCandidates({
+    frontier: frontierInput,
+    papers: paperResult.papers,
+    githubTop20: githubTop20Input,
+    resolvedWeights: ctx.selectionWeights,
+    weightsSource: ctx.weightsSource,
+    targetTotal,
     deduper: ctx.editorialDeduper,
     now,
     stats: ctx.aiFiltered,
     aiExemptSources: ctx.aiExemptSources,
   });
+  const frontier = selectionResult.frontier;
   await enrichFrontierContent(frontier, { limits, fetchImpl, logger, now });
 
-  const githubTop20 = githubResult.bundle ? [githubResult.bundle] : [];
+  const githubTop20 = selectionResult.githubTop20;
+  const papers = selectionResult.papers;
+  const paperCount = papers.length;
+  const githubSlot = githubTop20.length;
   const githubItems = githubTop20[0]?.items?.length ?? 0;
   const targetN = frontier.length + paperCount + githubSlot;
   const shortfall = targetN < targetTotal
@@ -2339,7 +2755,8 @@ export async function runCollect(options = {}) {
         papers: paperCount,
         total: targetN,
       },
-      target: { total: targetTotal, papers: targetPapers, minPapers: Math.floor(Number(limits.minPapers) || 30) },
+      target: { total: targetTotal },
+      selection: selectionResult.selection,
       aiFiltered,
       shortfall,
       sources,
@@ -2352,7 +2769,7 @@ export async function runCollect(options = {}) {
     },
     frontier,
     githubTop20,
-    papers: paperResult.papers,
+    papers,
   };
   await fs.writeFile(paths.rawJsonPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   await fs.writeFile(paths.rawMdPath, renderRawMarkdown(report), 'utf8');

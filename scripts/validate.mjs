@@ -7,10 +7,11 @@
  *   vulns.json { meta: { reportDate, targetN }, vulns[] }
  *   report    YYYY_MM_DD.md
  *
- * The validator checks structure, exact counts, provenance of every link,
- * GitHub bundle integrity, paper floor, and vulnerability fields/enums. It
- * does not judge editorial taste, importance ranking or factual nuance; those
- * remain prompt rules and human review.
+ * The validator checks structure, bounded main-item counts (raw.meta.targetN is
+ * an upper bound, not an exact quota), provenance of every link, GitHub bundle
+ * integrity, writing-depth floors, and vulnerability fields/enums. It does not
+ * judge editorial taste, importance ranking or factual nuance; those remain
+ * prompt rules and human review.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -18,7 +19,6 @@ import { fileURLToPath } from 'node:url';
 
 export const MAX_MAIN_ITEMS = 100;
 export const MAX_VULN_ITEMS = 50;
-export const PAPER_MIN_MAIN_ITEMS = 40;
 export const MAIN_BODY_MIN_CHINESE = 40;
 export const GITHUB_ITEM_MIN_CHINESE = 40;
 export const VULN_WHAT_MIN_CHINESE = 20;
@@ -35,7 +35,9 @@ const OLD_SECTION_RE = /(?:今日速览|今日观察|重点深读)/;
 const GROUP_LABEL_RE =
   /^(?:AI\s*前沿动态|AI\s*论文精选|多语言技术社区观察|前沿动态|论文精选|社区观察|中文社区|英语社区|日语社区|韩语社区|今日头条|其他动态)$/;
 const SHORTAGE_NOTE_RE =
-  /(?:不足|未满|未达|未凑|不凑数|不硬凑|未硬凑|不够|短缺|按实际|据实|实际收录|实际数量|实际精选|实收|仅收录|只收录|全部收录|全部入选|合格候选|候选不足|候选有限|候选较少)/;
+  /(?:不足|未满|未达|未凑|不凑数|不硬凑|未硬凑|不够|短缺|按实际|据实|实际收录|实际数量|实际精选|实收|仅收录|只收录|全部收录|全部入选|合格候选|候选不足|候选有限|候选较少|信息不足|材料不足|部分材料|部分候选)/;
+const SHORTAGE_DETAIL_RE =
+  /(?:(?:实际收录|按实际|实收|仅收录|只收录)\s*\d+\s*条|未凑数|不凑数|未硬凑|不硬凑)/;
 const REPO_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const VULN_FIELD_RE =
   /^(是什么|影响谁|严重度|在野利用|修复)\s*(?:\*\*|__)?\s*([：:])\s*(.*)$/;
@@ -299,6 +301,12 @@ function isPlaceholder(value) {
   );
 }
 
+function looksLikeShortageNote(value) {
+  const text = String(value ?? '').trim();
+  if (!SHORTAGE_NOTE_RE.test(text)) return false;
+  return SHORTAGE_DETAIL_RE.test(text) || !isPlaceholder(text);
+}
+
 function normalizeLabelLine(line) {
   return String(line ?? '')
     .trim()
@@ -546,8 +554,8 @@ export function validateReport(reportText, options = {}) {
     totalSelected: 0,
     targetTotal: null,
     papersAvailable: 0,
+    paperAvailable: 0,
     paperEntries: 0,
-    paperMinimum: 0,
     githubExpected: 0,
     githubItems: 0,
     githubBundleEntries: 0,
@@ -591,7 +599,7 @@ export function validateReport(reportText, options = {}) {
 
   let targetN = raw?.meta?.targetN;
   if (!Number.isInteger(targetN) || targetN < 0) {
-    errors.push('raw.meta.targetN 必须是非负整数（主清单精确条数）');
+    errors.push('raw.meta.targetN 必须是非负整数（主清单条数上限，取值 0..100）');
     targetN = null;
   } else {
     if (targetN > MAX_MAIN_ITEMS) {
@@ -911,11 +919,9 @@ export function validateReport(reportText, options = {}) {
       // plain sentence at the very beginning instead of in the closing note.
       if (
         targetN !== null &&
-        targetN < MAX_MAIN_ITEMS &&
         !openingShortageNote &&
         !inBundle &&
-        SHORTAGE_NOTE_RE.test(trimmed) &&
-        !isPlaceholder(trimmed) &&
+        looksLikeShortageNote(trimmed) &&
         endsWithSentencePunctuation(trimmed)
       ) {
         openingShortageNote = trimmed;
@@ -1032,24 +1038,16 @@ export function validateReport(reportText, options = {}) {
   stats.mainEntries = mainEntries.length;
   stats.totalSelected = mainEntries.length;
   stats.papersAvailable = rawPapers.length;
+  stats.paperAvailable = rawPapers.length;
   stats.paperEntries = paperEntries;
-  stats.paperMinimum = Math.min(PAPER_MIN_MAIN_ITEMS, rawPapers.length);
   stats.githubExpected = expectedGithub.length;
   stats.githubBundleEntries = bundleEntries.length;
 
   if (targetN !== null) {
-    if (mainEntries.length !== targetN) {
+    if (mainEntries.length > targetN) {
       errors.push(
-        `主清单条目数必须精确等于 raw.meta.targetN=${targetN} 条，当前实际为 ${mainEntries.length} 条`,
+        `主清单条目数不得超过 raw.meta.targetN=${targetN} 条（targetN 为条数上限，不是必须写满的配额），当前实际为 ${mainEntries.length} 条`,
       );
-    }
-    if (targetN < MAX_MAIN_ITEMS) {
-      const note = `${openingShortageNote}\n${mainNote.noteText}`;
-      if (!SHORTAGE_NOTE_RE.test(note)) {
-        errors.push(
-          `raw.meta.targetN=${targetN}<${MAX_MAIN_ITEMS}，主清单须用一句平实说明交代候选不足、实际收录 ${targetN} 条、未凑数（可放在标题下开头一句，或写入末尾数据说明）；当前未检测到不足说明`,
-        );
-      }
     }
     const capacity = rawFrontier.length + rawPapers.length + (bundle ? 1 : 0);
     if (targetN > capacity) {
@@ -1058,9 +1056,17 @@ export function validateReport(reportText, options = {}) {
       );
     }
   }
-  if (paperEntries < stats.paperMinimum) {
+  if (mainEntries.length < MAX_MAIN_ITEMS) {
+    const note = `${openingShortageNote}\n${mainNote.noteText}`;
+    if (!SHORTAGE_NOTE_RE.test(note)) {
+      errors.push(
+        `主清单实际收录 ${mainEntries.length} 条（少于 ${MAX_MAIN_ITEMS} 条），须用一句平实说明交代候选不足或部分材料信息不足、按实际收录 ${mainEntries.length} 条、未凑数（可放在标题下开头一句，或写入末尾数据说明）；当前未检测到不足说明`,
+      );
+    }
+  }
+  if (paperEntries > rawPapers.length) {
     errors.push(
-      `主清单论文条目不足：标题链接命中 raw.papers 的条目只有 ${paperEntries} 条，低于下限 min(40, raw.papers.length)=${stats.paperMinimum} 条`,
+      `主清单论文条目数 ${paperEntries} 超过 raw.papers 候选数 ${rawPapers.length}，不得重复使用同一材料或把非论文写成论文`,
     );
   }
 
@@ -1482,7 +1488,7 @@ async function runCli() {
   const result = validateReport(reportText, { date, raw, vulns });
   const { stats } = result;
   console.log(
-    `[validate] ${displayPath}: 主清单=${stats.mainEntries}/${stats.targetN ?? '?'} 条，论文=${stats.paperEntries}/${stats.paperMinimum} 条（下限），GitHub 合集=${stats.githubBundleEntries} 条，子项=${stats.githubItems}/${stats.githubExpected}；漏洞=${stats.vulnEntries}/${stats.vulnTarget ?? '?'} 条；数据说明（主/漏洞）=${stats.mainDataNote ? '有' : '无'}/${stats.vulnDataNote ? '有' : '无'}，链接=${stats.totalLinks}，raw 外链接=${stats.unknownLinks}`,
+    `[validate] ${displayPath}: 主清单=${stats.mainEntries}/${stats.targetN ?? '?'} 条（上限），论文入选=${stats.paperEntries} 篇/候选 ${stats.paperAvailable} 篇，GitHub 合集=${stats.githubBundleEntries} 条，子项=${stats.githubItems}/${stats.githubExpected}；漏洞=${stats.vulnEntries}/${stats.vulnTarget ?? '?'} 条；数据说明（主/漏洞）=${stats.mainDataNote ? '有' : '无'}/${stats.vulnDataNote ? '有' : '无'}，链接=${stats.totalLinks}，raw 外链接=${stats.unknownLinks}`,
   );
   for (const warning of result.warnings) console.warn(`[validate] 警告：${warning}`);
   if (result.errors.length > 0) {

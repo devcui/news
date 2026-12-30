@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "description": "主清单动态权重选择。前沿新闻与论文先分别在类型内把各信号归一化到 0..1，再按 signals 权重加权；最终分 = 100 × typeWeights[类型] × Σ(signals[类型][信号] × 归一化信号) × languageMultiplier。所有候选按最终分全局降序取前 N，N = min(100, GitHub Top20 合集(若有, 固定1条) + 其余候选池大小)。不设每类、每源、每语言硬名额。signals 权重运行时归一到总和 1；typeWeights 为类型相对倍率；languageMultiplier 只做温和排序调节，不是保底配额。",
+  "typeWeights": {
+    "frontier": 1.0,
+    "paper": 1.0
+  },
+  "signals": {
+    "frontier": {
+      "heat": 0.34,
+      "freshness": 0.24,
+      "summary": 0.22,
+      "sourceQuality": 0.20
+    },
+    "paper": {
+      "quality": 0.30,
+      "hfUpvotes": 0.20,
+      "freshness": 0.20,
+      "summary": 0.18,
+      "sourceType": 0.12
+    }
+  },
+  "normalization": {
+    "heat": {
+      "description": "engagement = 热度/points/reactions 数值 + commentsWeight × 可选评论数；归一化 = log1p(min(engagement, cap)) / log1p(cap)，范围 0..1。",
+      "cap": 300,
+      "commentsWeight": 1.5
+    },
+    "paperQuality": {
+      "description": "clamp(论文质量分 score / scoreCap, 0, 1)；当前 dailypaper keyword 分约 4..14。",
+      "scoreCap": 15
+    },
+    "hfUpvotes": {
+      "description": "无点赞记 0；否则 log1p(min(upvotes, cap)) / log1p(cap)，范围 0..1。",
+      "cap": 100
+    },
+    "freshness": {
+      "description": "2^(-max(0, 发布至今小时数) / halfLifeHours)；缺少或无法解析发布时间记 missing。",
+      "frontierHalfLifeHours": 30,
+      "paperHalfLifeHours": 48,
+      "missing": 0.35
+    },
+    "summary": {
+      "description": "clamp(摘要字符数 / fullChars, 0, 1)。",
+      "frontierFullChars": 800,
+      "paperFullChars": 1200
+    }
+  },
+  "frontierSourceQuality": {
+    "default": 0.65,
+    "hackernews": 0.96,
+    "devto": 0.68,
+    "lobsters": 0.70,
+    "ai_newsletters": 0.78,
+    "aihot": 0.72,
+    "import_ai": 0.80,
+    "latentspace_ainews": 0.78,
+    "openai-news": 0.95,
+    "deepmind": 0.94,
+    "hf-blog": 0.92,
+    "simon-willison": 0.90,
+    "mit-tech-review-ai": 0.88,
+    "verge-ai": 0.82,
+    "ars-ai": 0.82,
+    "techcrunch-ai": 0.80,
+    "import-ai": 0.80,
+    "lesswrong": 0.75,
+    "alignment-forum": 0.72,
+    "devto-ai": 0.70,
+    "qbitai": 0.78,
+    "v2ex": 0.62,
+    "sspai": 0.66,
+    "zenn-ai": 0.68,
+    "hatena-it": 0.68,
+    "publickey": 0.72,
+    "geeknews": 0.72,
+    "byline": 0.66,
+    "msr": 0.90,
+    "nvidia-blog": 0.86,
+    "apple-ml": 0.90,
+    "bair": 0.90,
+    "aws-ml": 0.85,
+    "databricks-blog": 0.85,
+    "ifanr": 0.72,
+    "leiphone": 0.72,
+    "tmtpost": 0.68,
+    "itmedia-aiplus": 0.72,
+    "ainow": 0.72,
+    "qiita-ai": 0.68,
+    "kakao-tech": 0.68,
+    "naver-d2": 0.68,
+    "zdnet-kr": 0.66
+  },
+  "paperSourceType": {
+    "default": 0.60,
+    "hf-trending": 1.0,
+    "hf-daily": 0.85,
+    "hf": 0.80,
+    "arxiv": 0.65
+  },
+  "diversity": {
+    "description": "温和语言加权，只乘在最终分上用于排序，不设保底名额或硬上限；全部设为 1.0 即关闭。英文论文 lang=en，乘数为 1.0。",
+    "languageMultipliers": {
+      "en": 1.0,
+      "zh": 1.05,
+      "ja": 1.05,
+      "ko": 1.05
+    },
+    "defaultLanguageMultiplier": 1.0
+  }
+}

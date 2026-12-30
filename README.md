@@ -147,7 +147,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | 5 | 安装 Python 3.12 | `actions/setup-python@v5`（Python `3.12`，pip 缓存 `requirements.txt`） | Python 供采集技能脚本使用 |
 | 6 | 安装 Node 依赖 | `npm ci`（超时 10 分钟） | 版本以 `package-lock.json` 为准 |
 | 7 | 同步第三方技能 | `node scripts/update-skills.mjs`（超时 15 分钟） | 按 `skills.lock.json` 同步 5 个上游技能：`news-aggregator-skill`、`dailypaper-skills`、`sepia`、`classify-speech`、`sensitive-lexicon`；不传 `GITHUB_TOKEN`；不设置 `STRICT_SKILL_SYNC`，同步失败只告警并保留已提交的锁定版本 |
-| 8 | 离线测试 | `npm test`（超时 10 分钟） | 208 项离线测试（17 个测试文件，含 14 个内容审计测试、25 个公众号草稿/渲染 mock 测试、3 个子进程环境测试、4 个工作流权限与 Secret 隔离测试等），不调用模型和外部 API，也不访问真实微信 API |
+| 8 | 离线测试 | `npm test`（超时 10 分钟） | 210 项离线测试（17 个测试文件，含 15 个内容审计测试、25 个公众号草稿/渲染 mock 测试、3 个子进程环境测试、4 个工作流权限与 Secret 隔离测试等），不调用模型和外部 API，也不访问真实微信 API |
 | 9 | 安装 Python 依赖 | `python -m pip install -r .dsh/skills/news-aggregator-skill/requirements.txt`（超时 5 分钟） | 只安装 `requests`、`beautifulsoup4` 等轻量依赖，不安装 Playwright |
 | 10 | 采集主清单候选 | `npm run collect`（超时 20 分钟；环境变量 `REPORT_DATE`、`GITHUB_TOKEN`） | 按 AI 过滤、历史/同轮去重和统一权重全局选出当天主清单 T 条（目标 100，供应不足时按实际供应减小并记录 `shortfall`），并把未入选的后续候选保留在 `raw.reserves.frontier` / `raw.reserves.papers`；生成 `raw/<date>/raw.json`、`raw/<date>/raw.md`；`raw/` 被 `.gitignore` 忽略 |
 | 11 | 采集漏洞情报 | `npm run collect:vulns`（超时 10 分钟；`REPORT_DATE`、`GITHUB_TOKEN`、`NVD_API_KEY`，`NEWS_VULN_STATE_FILE=state/vuln-seen.json`） | 生成 `raw/<date>/vulns.json`、`raw/<date>/vulns.md`；脚本只读取漏洞去重状态，不写入 |
@@ -318,8 +318,8 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | `.dsh/skills/` | 六个技能的隔离副本：本地适配规则 `ai-news-daily`，以及由同步脚本更新的 5 个上游技能 `news-aggregator-skill`、`dailypaper-skills`、`sepia`、`classify-speech`、`sensitive-lexicon` |
 | `state/seen.json` | 主清单已见指纹与首次收录日期 |
 | `state/vuln-seen.json` | 漏洞已见指纹与首次收录日期 |
-| `tests/` | 17 个测试文件、208 项离线测试：采集解析与编排（含 `collect-orchestrator` 12 项）、动态权重排序（统一分数、语言乘数、论文池 99、无固定配额、候选不足与 0 论文不报错）、AI 相关性过滤（标题或摘要）、回退、去重、状态提交、漏洞采集与去重（`collect-vulns` 33 项，含 reserves）、报告校验（必须写满、`targetN`、短缺说明、占位/元话语拒绝和深度防呆）、生成提示词与摘要裁剪、论文链接修复、内容审计与自动整改（14 项，含结构校验错误进入整改）、子进程环境白名单（3 项）、工作流权限与 Secret 隔离（4 项）、技能同步、README 索引、公众号草稿保存与渲染（25 项）等；不调用模型或外部 API |
-| `tests/audit.test.mjs` | 14 项内容审计离线测试：凭据扫描、零容忍词、词库线索、审计 JSON 校验、自动整改轮数与备用候选合并、失败阻断、结构校验错误进入整改等，全部 mock DSH，不调用真实模型 |
+| `tests/` | 17 个测试文件、210 项离线测试：采集解析与编排（含 `collect-orchestrator` 12 项）、动态权重排序（统一分数、语言乘数、论文池 99、无固定配额、候选不足与 0 论文不报错）、AI 相关性过滤（标题或摘要）、回退、去重、状态提交、漏洞采集与去重（`collect-vulns` 33 项，含 reserves）、报告校验（必须写满、`targetN`、短缺说明、占位/元话语拒绝和深度防呆）、生成提示词与摘要裁剪、论文链接修复、内容审计与自动整改（15 项，含结构校验错误进入整改）、子进程环境白名单（3 项）、工作流权限与 Secret 隔离（4 项）、技能同步、README 索引、公众号草稿保存与渲染（25 项）等；不调用模型或外部 API |
+| `tests/audit.test.mjs` | 15 项内容审计离线测试：凭据扫描、零容忍词、词库线索、审计 JSON 校验、自动整改轮数与备用候选合并、失败阻断、结构校验错误进入整改等，全部 mock DSH，不调用真实模型 |
 | `tests/wechat-publish.test.mjs` | 25 项公众号离线测试，全部 mock `fetch`；覆盖第三方 Markdown 渲染、拆分与编号/脚注、批次、稳定 token、封面素材、Worker 代理的 `GET`/`POST`/`UPLOAD`、默认只保存草稿（不调用 `freepublish/submit`）、`--publish` 兼容路径、CLI 演练、缺少 Secret 和日志脱敏等，不连接真实微信 API |
 | `raw/` | 运行时的采集材料、备用候选、漏洞材料、生成与审计的提示词/日志/结果及整改尝试文件，被 `.gitignore` 忽略，不进入仓库；失败时只按受限清单上传诊断 artifact |
 | `package.json`、`package-lock.json` | Node 24 依赖与脚本入口：`collect`、`collect:vulns`、`summarize`、`validate`、`audit`、`commit-state`、`wechat`、`test`、`sync-skills`；`wechat` 默认只保存草稿，另有 `--draft-only`、`--publish`、`--dry-run` 等脚本参数；依赖包含 `@deepseek-ai/dsh`、`@rbbtsn0w/wechat-markdown` 等 |
@@ -329,7 +329,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | 命令 | 做什么 | 是否离线、需要什么 |
 | --- | --- | --- |
 | `npm ci` | 按 `package-lock.json` 安装 Node 24 依赖 | 需要网络或 npm 缓存 |
-| `npm test` | 跑全部 208 项离线测试（`node --test tests/*.test.mjs`） | 离线；不调用模型、外部采集接口或微信 API |
+| `npm test` | 跑全部 210 项离线测试（`node --test tests/*.test.mjs`） | 离线；不调用模型、外部采集接口或微信 API |
 | `npm run collect` | 采集主清单候选和 `raw.reserves.frontier` / `raw.reserves.papers`，写入 `raw/<date>/raw.json`、`raw.md` | 需联网；读取 `GITHUB_TOKEN`（可选）、`REPORT_DATE` |
 | `npm run collect:vulns` | 采集漏洞候选和 `vulns.reserves`，写入 `raw/<date>/vulns.json`、`vulns.md` | 需联网；读取 `GITHUB_TOKEN`、`NVD_API_KEY`（可选）、`REPORT_DATE`、`NEWS_VULN_STATE_FILE` |
 | `npm run summarize` | 调用 DSH 按 `raw.meta.targetN` 写满 T 条主清单并按 `vulns.meta.targetN` 写满 M 条漏洞，写入报告 | 需要 `DEEPSEEK_API_KEY`（或 `DSH_TOKEN` 映射）和当天的 raw/vulns 材料 |
@@ -355,7 +355,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 
 已完成的本地验证与实测：
 
-- 2026-12-31 在仓库根目录运行 `npm test`（即 `node --test tests/*.test.mjs`）：实测 17 个测试文件、208 项测试全部通过（0 失败、0 跳过），不调用模型、外部采集接口或微信 API。覆盖采集解析与编排（`collect-orchestrator` 12 项）、动态权重排序（统一分数、语言乘数、论文池 99、无固定配额、候选不足和 0 论文不报错）、AI 相关性过滤（标题或摘要）、回退、去重与状态、漏洞采集与去重（`collect-vulns` 33 项，含 reserves）、报告校验（必须写满全部 T 条、漏洞精确条数、`targetN`、短缺说明、占位/元话语拒绝）、生成提示词与摘要裁剪、论文链接修复、内容审计与自动整改（14 项，含结构校验错误进入整改）、子进程环境白名单（3 项）、工作流权限与 Secret 隔离（4 项）、技能同步、README 索引，以及公众号草稿保存与第三方渲染的 25 项 mock 测试；运行 `npm test` 可查看逐项结果。
+- 2026-12-31 在仓库根目录运行 `npm test`（即 `node --test tests/*.test.mjs`）：实测 17 个测试文件、210 项测试全部通过（0 失败、0 跳过），不调用模型、外部采集接口或微信 API。覆盖采集解析与编排（`collect-orchestrator` 12 项）、动态权重排序（统一分数、语言乘数、论文池 99、无固定配额、候选不足和 0 论文不报错）、AI 相关性过滤（标题或摘要）、回退、去重与状态、漏洞采集与去重（`collect-vulns` 33 项，含 reserves）、报告校验（必须写满全部 T 条、漏洞精确条数、`targetN`、短缺说明、占位/元话语拒绝）、生成提示词与摘要裁剪、论文链接修复、内容审计与自动整改（15 项，含结构校验错误进入整改）、子进程环境白名单（3 项）、工作流权限与 Secret 隔离（4 项）、技能同步、README 索引，以及公众号草稿保存与第三方渲染的 25 项 mock 测试；运行 `npm test` 可查看逐项结果。
 - 公众号草稿模式已实测：2026-12-31 凌晨通过 `wechat-test` 实际在公众号草稿箱收到前 5 部分（`stable_token` → 上传封面 → `draft/add`）。此前遇到的 `48001` 来自 `freepublish/submit` 无发布权限，不是草稿接口问题；草稿 API 正常。完整 8 篇的整份报告草稿和最新版完整工作流尚未在 Actions 上端到端验证。
 - 公众号脚本本地 `--dry-run` 记录（2026-12-31，输出在 `.tmp/wechat-dry-run/`，使用备份报告）：用 `@rbbtsn0w/wechat-markdown` 渲染后拆成 8 篇、1 个草稿批次，单篇 HTML 为 13,706–17,828 字符，低于 18,000 字符目标上限和微信 20,000 字符硬上限；演练不联网、不创建草稿。
 - 工作流已通过本地 YAML 严格解析核对：0 错误、0 警告、无 tab；cron `0 22 * * *`，顶层 `permissions: contents: read`；`build` 只读、18 步、超时 180 分钟（其中内容审计步骤 60 分钟），`publish` 只写、3 步、超时 20 分钟，`wechat` 只读、5 步、超时 15 分钟并依赖 `build`、`publish`；三处 checkout 都是 `persist-credentials: false`。`wechat` 任务已补上 `npm ci` 安装排版依赖，该任务的 Actions 运行环境仍需首次实测确认。

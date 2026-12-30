@@ -12,7 +12,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildSafeEnv, redactSecrets, findTokenLikeStrings } from './lib/child-env.mjs';
-import { validateReport, normalizeUrl } from './validate.mjs';
+import { validateReport, normalizeUrl, urlMatchKey } from './validate.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -520,8 +520,44 @@ function reserveItemUrls(item) {
   for (const source of item?.sources || []) values.push(source?.url);
   return values
     .filter((value) => typeof value === 'string' && /^https?:\/\//.test(value))
-    .map((value) => normalizeUrl(value))
+    .map((value) => urlMatchKey(value))
     .filter(Boolean);
+}
+
+/**
+ * A repaired or generated vulnerability entry occasionally carries the ID of
+ * another raw advisory in its title while linking to the right one. Align the
+ * title IDs with the raw advisory actually linked in the entry; never invent a
+ * target that is not present in raw.vulns.
+ */
+export function alignVulnerabilityHeadings(reportText, vulns) {
+  const items = Array.isArray(vulns?.vulns) ? vulns.vulns : [];
+  if (!items.length) return reportText;
+  const lines = String(reportText ?? '').split(/\r?\n/);
+  let changed = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = /^(V\d+\.\s*)\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)(.*)$/.exec(lines[index]);
+    if (!match) continue;
+    const key = urlMatchKey(match[3]);
+    const rawItem = items.find((item) => reserveItemUrls(item).some((url) => urlMatchKey(url) === key));
+    if (!rawItem) continue;
+    const cveId = typeof rawItem.cveId === 'string' && rawItem.cveId.trim() ? rawItem.cveId.trim() : '';
+    const ghsaId = typeof rawItem.ghsaId === 'string' && rawItem.ghsaId.trim() ? rawItem.ghsaId.trim() : '';
+    const primary = cveId || ghsaId || (typeof rawItem.id === 'string' && /^(?:CVE|GHSA)-/i.test(rawItem.id) ? rawItem.id.trim() : '');
+    if (!primary) continue;
+    const label = cveId && ghsaId ? `${cveId}（${ghsaId}）` : primary;
+    const desc = match[2]
+      .replace(/\b(?:CVE-\d{4}-\d{4,7}|GHSA-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})\b/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[\s:：\-—|]+|[\s:：\-—|]+$/g, '')
+      .trim();
+    const next = `${match[1]}[${desc ? `${label} ${desc}` : label}](${match[3]})${match[4]}`;
+    if (next !== lines[index]) {
+      lines[index] = next;
+      changed = true;
+    }
+  }
+  return changed ? lines.join('\n') : reportText;
 }
 
 /**
@@ -534,13 +570,13 @@ export async function mergeUsedReserves({ root = ROOT, date, reportText }) {
   const vulnPath = path.join(root, 'raw', date, 'vulns.json');
   const raw = JSON.parse(await fs.readFile(rawPath, 'utf8'));
   const vulns = JSON.parse(await fs.readFile(vulnPath, 'utf8'));
-  const reportUrls = new Set(extractHttpUrls(reportText));
+  const reportUrls = new Set(extractHttpUrls(reportText).map((url) => urlMatchKey(url)));
   const moved = { frontier: 0, papers: 0, vulns: 0 };
   for (const key of ['frontier', 'papers']) {
     const reserve = Array.isArray(raw.reserves?.[key]) ? raw.reserves[key] : [];
     const keep = [];
     for (const item of reserve) {
-      if (reserveItemUrls(item).some((url) => reportUrls.has(url))) {
+      if (reserveItemUrls(item).some((url) => reportUrls.has(urlMatchKey(url)))) {
         raw[key].push(item);
         moved[key] += 1;
       } else {
@@ -553,7 +589,7 @@ export async function mergeUsedReserves({ root = ROOT, date, reportText }) {
   if (Array.isArray(vulns.reserves)) {
     const keep = [];
     for (const item of vulns.reserves) {
-      if (reserveItemUrls(item).some((url) => reportUrls.has(url))) {
+      if (reserveItemUrls(item).some((url) => reportUrls.has(urlMatchKey(url)))) {
         vulns.vulns.push(item);
         moved.vulns += 1;
       } else {
@@ -685,6 +721,11 @@ async function main() {
     const strictHits = findZeroToleranceHits(report, zeroTerms);
     const rawForCheck = JSON.parse(await fs.readFile(rawPath, 'utf8'));
     const vulnsForCheck = JSON.parse(await fs.readFile(vulnPath, 'utf8'));
+    const alignedReport = alignVulnerabilityHeadings(report, vulnsForCheck);
+    if (alignedReport !== report) {
+      console.log(`[audit] ${date}: 已按 raw 公告把漏洞标题编号对齐到所链接的 CVE/GHSA`);
+      report = alignedReport;
+    }
     const validationForCheck = validateReport(report, { date, raw: rawForCheck, vulns: vulnsForCheck });
     const structuralFindings = validationErrorsToFindings(validationForCheck.errors);
     const baseResult = {

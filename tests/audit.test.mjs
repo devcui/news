@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  alignVulnerabilityHeadings,
   buildAuditPrompt,
   buildRepairPrompt,
   extractRepairedMarkdown,
@@ -273,4 +274,25 @@ test('buildRepairPrompt 会携带结构校验错误并指向完整日报修复',
   assert.match(prompt, /结构校验/);
   assert.match(prompt, /主清单第 48 条正文含占位或元话语/);
   assert.match(prompt, /输出一份\*\*完整、可直接发布的修订版 Markdown 日报\*\*/);
+});
+
+test('alignVulnerabilityHeadings 按所链接的公告修正标题编号，且不伪造 raw 外条目', () => {
+  const vulns = {
+    vulns: [
+      {
+        id: 'CVE-2026-162178',
+        cveId: 'CVE-2026-162178',
+        ghsaId: 'GHSA-ww9h-rw8w-36gg',
+        url: 'https://github.com/advisories/GHSA-ww9h-rw8w-36gg',
+      },
+    ],
+  };
+  const report = [
+    '# 标题',
+    'V1. [CVE-2025-999999 TOTOLINK 路由器漏洞](https://github.com/advisories/GHSA-WW9H-RW8W-36GG)：正文',
+    'V2. [GHSA-xxxx-xxxx-xxxx 未收录条目](https://example.com/advisory)：正文',
+  ].join('\n');
+  const aligned = alignVulnerabilityHeadings(report, vulns);
+  assert.match(aligned, /V1\. \[CVE-2026-162178（GHSA-ww9h-rw8w-36gg） TOTOLINK 路由器漏洞\]/);
+  assert.match(aligned, /V2\. \[GHSA-xxxx-xxxx-xxxx 未收录条目\]/);
 });

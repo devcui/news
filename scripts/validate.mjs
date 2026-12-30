@@ -96,6 +96,26 @@ export function normalizeUrl(value) {
   }
 }
 
+/**
+ * Comparison key for "is this the same source page" checks. The generator
+ * sometimes writes http:// instead of https:// or drops an arXiv version
+ * suffix when copying a link from raw material. Those point to the same page
+ * and must not be rejected as fabricated links.
+ */
+export function urlMatchKey(value) {
+  const normalized = normalizeUrl(value);
+  if (!normalized) return '';
+  try {
+    const url = new URL(normalized);
+    let pathname = url.pathname.replace(/\/+$/, '') || '/';
+    pathname = pathname.replace(/(\/abs\/\d{4}\.\d{4,5})v\d+$/i, '$1');
+    if (url.hostname === 'github.com' && /^\/advisories\//i.test(pathname)) pathname = pathname.toLowerCase();
+    return `${url.hostname}${pathname}${url.search}`;
+  } catch {
+    return normalized.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+  }
+}
+
 function lineNumberAt(text, index) {
   return text.slice(0, index).split('\n').length;
 }
@@ -757,20 +777,20 @@ export function validateReport(reportText, options = {}) {
   const mainAllowedUrls = new Set();
   const paperUrlSet = new Set();
   for (const item of rawFrontier) {
-    for (const url of urlFields(item, ['url', 'discussionUrl'])) mainAllowedUrls.add(url);
+    for (const url of urlFields(item, ['url', 'discussionUrl'])) mainAllowedUrls.add(urlMatchKey(url));
   }
   for (const item of rawPapers) {
     const urls = urlFields(item, ['url', 'discussionUrl']);
     for (const url of urls) {
-      mainAllowedUrls.add(url);
+      mainAllowedUrls.add(urlMatchKey(url));
       paperUrlSet.add(url);
     }
   }
   if (bundle) {
-    for (const url of urlFields(bundle, ['url', 'discussionUrl'])) mainAllowedUrls.add(url);
+    for (const url of urlFields(bundle, ['url', 'discussionUrl'])) mainAllowedUrls.add(urlMatchKey(url));
     for (const item of rawGithubItems) {
       for (const url of urlFields(item, ['url', 'htmlUrl', 'html_url', 'repoUrl', 'link', 'discussionUrl'])) {
-        mainAllowedUrls.add(url);
+        mainAllowedUrls.add(urlMatchKey(url));
       }
     }
   }
@@ -784,9 +804,10 @@ export function validateReport(reportText, options = {}) {
   const vulnDetails = rawVulnItems.map((item, index) => {
     const urls = collectVulnUrls(item);
     for (const url of urls) {
-      vulnAllowedUrls.add(url);
-      if (!vulnUrlIndex.has(url)) vulnUrlIndex.set(url, []);
-      vulnUrlIndex.get(url).push(index);
+      const key = urlMatchKey(url);
+      vulnAllowedUrls.add(key);
+      if (!vulnUrlIndex.has(key)) vulnUrlIndex.set(key, []);
+      vulnUrlIndex.get(key).push(index);
     }
     return {
       index,
@@ -804,7 +825,7 @@ export function validateReport(reportText, options = {}) {
   for (const link of allMarkdownLinks) {
     const inVuln = vulnHeadingIndex !== -1 && link.line - 1 > vulnHeadingIndex;
     const allowed = inVuln ? vulnAllowedUrls : mainAllowedUrls;
-    if (!allowed.has(normalizeUrl(link.url))) {
+    if (!allowed.has(urlMatchKey(link.url))) {
       stats.unknownLinks += 1;
       errors.push(
         `${inVuln ? '漏洞情报' : '主清单'}第 ${link.line} 行含 raw 之外的链接（或非 http/https 链接）：${link.url}`,
@@ -814,7 +835,7 @@ export function validateReport(reportText, options = {}) {
   for (const bare of allBareUrls) {
     const inVuln = vulnHeadingIndex !== -1 && bare.line - 1 > vulnHeadingIndex;
     const allowed = inVuln ? vulnAllowedUrls : mainAllowedUrls;
-    if (!allowed.has(normalizeUrl(bare.url))) {
+    if (!allowed.has(urlMatchKey(bare.url))) {
       stats.unknownLinks += 1;
       errors.push(`${inVuln ? '漏洞情报' : '主清单'}第 ${bare.line} 行含 raw 之外的裸 URL：${bare.url}`);
     }
@@ -886,7 +907,7 @@ export function validateReport(reportText, options = {}) {
         /^\d+$/.test(String(sub.ordinalRaw)) &&
         Number(sub.ordinalRaw) === current.subitemHintCount + 1 &&
         current.subitemHintCount < expectedGithub.length &&
-        bundleItemUrlSet.has(normalizeUrl(sub.url))
+        bundleItemUrlSet.has(normalizeUrl(sub.url)) || [...bundleItemUrlSet].some((value) => urlMatchKey(value) === urlMatchKey(sub.url))
       ) {
         current.contentLines.push(item);
         current.subitemHintCount += 1;
@@ -1355,14 +1376,14 @@ export function validateReport(reportText, options = {}) {
       if (header) {
         const entryText = entry.lines.map((item) => item.text).join('\n');
         const entryLinks = extractMarkdownLinks(entryText);
-        const allowedLinks = entryLinks.filter((link) => vulnAllowedUrls.has(normalizeUrl(link.url)));
+        const allowedLinks = entryLinks.filter((link) => vulnAllowedUrls.has(urlMatchKey(link.url)));
         if (allowedLinks.length === 0) {
           errors.push(`${prefix}至少需要一个指向 raw.vulns 原始公告的链接（advisory URL）`);
         }
         const headerUpper = headerLine.toUpperCase();
         const matched = new Set();
         for (const link of entryLinks) {
-          const indexes = vulnUrlIndex.get(normalizeUrl(link.url)) || [];
+          const indexes = vulnUrlIndex.get(urlMatchKey(link.url)) || [];
           for (const vulnIndex of indexes) matched.add(vulnIndex);
         }
         for (const detail of vulnDetails) {

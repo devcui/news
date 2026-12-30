@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { validateReport } from '../scripts/validate.mjs';
+import { validateReport, urlMatchKey } from '../scripts/validate.mjs';
 
 const DATE = '2026-12-30';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -777,5 +777,16 @@ test('SKILL 契约：必须写满预选 T 条、不设固定篇数、深度要�
   assert.doesNotMatch(
     skill,
     /REQUIRED_H2|90\s*[–-]?\s*120\s*字|min\(20,\s*P\)|min\(40|至少保留|不得低于|占比提高到|下限|必须输出\*\*恰好/,
+  );
+});
+
+test('urlMatchKey 忽略 http/https 与 arXiv 版本号差异', () => {
+  assert.equal(
+    urlMatchKey('http://arxiv.org/abs/2612.29558'),
+    urlMatchKey('https://arxiv.org/abs/2612.29558v3'),
+  );
+  assert.notEqual(
+    urlMatchKey('https://arxiv.org/abs/2612.29558'),
+    urlMatchKey('https://arxiv.org/abs/2612.29559'),
   );
 });

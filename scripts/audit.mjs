@@ -358,6 +358,16 @@ export function findZeroToleranceHits(reportText, terms = DEFAULT_ZERO_TOLERANCE
   return findings;
 }
 
+export function validationErrorsToFindings(errors) {
+  return (Array.isArray(errors) ? errors : []).map((message) => ({
+    severity: 'P0',
+    category: '结构校验',
+    line: null,
+    quote: '',
+    reason: String(message ?? '').slice(0, 400),
+  }));
+}
+
 function mergeFindings(...groups) {
   const seen = new Set();
   const merged = [];
@@ -668,6 +678,10 @@ async function main() {
     };
     const credentialHits = credentialHitsIn(report);
     const strictHits = findZeroToleranceHits(report, zeroTerms);
+    const rawForCheck = JSON.parse(await fs.readFile(rawPath, 'utf8'));
+    const vulnsForCheck = JSON.parse(await fs.readFile(vulnPath, 'utf8'));
+    const validationForCheck = validateReport(report, { date, raw: rawForCheck, vulns: vulnsForCheck });
+    const structuralFindings = validationErrorsToFindings(validationForCheck.errors);
     const baseResult = {
       date,
       verdict: 'block',
@@ -703,14 +717,19 @@ async function main() {
     }
 
     let audit;
-    if (strictHits.length) {
+    if (strictHits.length || structuralFindings.length) {
       audit = {
         ...baseResult,
         verdict: 'block',
-        summary: `自动零容忍词扫描发现 ${strictHits.length} 处问题，需自动整改。`,
-        findings: strictHits,
+        summary: `自动检查发现 ${strictHits.length + structuralFindings.length} 处问题，需自动整改。`,
+        findings: mergeFindings(strictHits, structuralFindings),
       };
-      console.log(`[audit] ${date}: 零容忍词扫描命中 ${strictHits.length} 行；跳过本轮 AI 审计，直接进入自动整改`);
+      if (strictHits.length) {
+        console.log(`[audit] ${date}: 零容忍词扫描命中 ${strictHits.length} 行`);
+      }
+      if (structuralFindings.length) {
+        console.log(`[audit] ${date}: 结构校验发现 ${structuralFindings.length} 项错误；跳过本轮 AI 审计，直接进入自动整改`);
+      }
     } else {
       const prompt = buildAuditPrompt({ date, report, skillFiles, lexiconHits: lexiconSummary, credentialHits, config });
       await fs.writeFile(path.join(rawDir, 'audit-prompt.md'), prompt, 'utf8');
@@ -731,6 +750,7 @@ async function main() {
     await fs.writeFile(path.join(rawDir, 'audit.md'), formatAuditMarkdown({ date, audit, lexiconSummary, credentialHits }), 'utf8');
 
     if (audit.verdict === 'pass') {
+      await fs.writeFile(outputPath, report, 'utf8');
       console.log(`[audit] ${date}: 通过（0 项问题${repairsDone > 0 ? `，经 ${repairsDone} 次自动整改` : ''}）`);
       return;
     }
@@ -774,14 +794,15 @@ async function main() {
       `${JSON.stringify({ errors: validation.errors, warnings: validation.warnings, stats: validation.stats, usedReserves: merged.moved }, null, 2)}\n`,
       'utf8',
     );
-    if (validation.errors.length) {
-      throw new Error(
-        `自动整改后的日报未通过结构校验（${validation.errors.length} 项）：${validation.errors.slice(0, 3).join(' | ')}`,
-      );
-    }
-    await fs.writeFile(outputPath, repaired, 'utf8');
     report = repaired;
     repairsDone = attemptNo;
+    if (validation.errors.length) {
+      console.log(
+        `[audit] 自动整改第 ${attemptNo} 次后仍有 ${validation.errors.length} 项结构校验错误（示例：${validation.errors[0]}）；${attemptNo < maxRepairs ? '继续下一轮自动整改' : '将在下一轮判定失败'}`,
+      );
+      continue;
+    }
+    await fs.writeFile(outputPath, repaired, 'utf8');
   }
 }
 

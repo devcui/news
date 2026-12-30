@@ -42,12 +42,12 @@ test('workflow 拆分只读构建、只写发布与只读的公众号发布三�
   assert.doesNotMatch(syncStep, /GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY/);
 });
 
-test('workflow 审计步骤位于校验之后、索引和发布之前，且失败时阻断提交', () => {
+test('workflow 审计步骤位于最终校验之前、索引和发布之前，且失败时阻断提交', () => {
   const { build, publish } = jobs();
-  const order = ['Validate report', 'Audit report content', 'Update README report index', 'Update dedupe state', 'Upload publish bundle'];
+  const order = ['Audit report content', 'Validate report', 'Update README report index', 'Update dedupe state', 'Upload publish bundle'];
   const positions = order.map((name) => build.indexOf(`      - name: ${name}\n`));
   assert.ok(positions.every((value) => value > 0), '步骤缺失');
-  assert.deepEqual([...positions].sort((a, b) => a - b), positions, '步骤顺序不正确');
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions, '审计应先捕获并整改结构校验错误，再做最终校验');
   const audit = step(build, 'Audit report content');
   assert.match(audit, /run: npm run audit/);
   assert.match(audit, /DEEPSEEK_API_KEY: \$\{\{ secrets\.DSH_TOKEN \}\}/);

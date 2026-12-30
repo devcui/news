@@ -161,14 +161,8 @@ jobs:
           # 14 minutes per call leaves headroom inside the 30 minute step timeout.
           DSH_TIMEOUT_MS: '840000'
 
-      - name: Validate report
-        if: steps.existing.outputs.exists != 'true'
-        run: npm run validate
-        timeout-minutes: 5
-        env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
-
       # Fail closed: a blocked verdict, malformed JSON, hidden credential or API error stops here.
+      # Audit also catches structural validation errors and repairs them before the final gate.
       # The audit prompt/model output stay in raw/ (diagnostic upload excludes them).
       - name: Audit report content
         if: steps.existing.outputs.exists != 'true'
@@ -179,6 +173,13 @@ jobs:
           REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
           DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
           AUDIT_TIMEOUT_MS: '600000'
+
+      - name: Validate report
+        if: steps.existing.outputs.exists != 'true'
+        run: npm run validate
+        timeout-minutes: 5
+        env:
+          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
 
       - name: Update README report index
         if: steps.existing.outputs.exists != 'true'

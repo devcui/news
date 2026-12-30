@@ -13,6 +13,7 @@ import {
   mergeUsedReserves,
   parseAuditResponse,
   scanReportForLexicon,
+  validationErrorsToFindings,
 } from '../scripts/audit.mjs';
 
 test('loadLexiconEntries 过滤过短词和纯数字，按大小写去重并保留来源文件', async () => {
@@ -243,4 +244,33 @@ test('mergeUsedReserves 只把报告中实际使用的备用候选移入正式�
   assert.deepEqual(result.vulns.reserves.map((item) => item.title), ['未用漏洞']);
   const savedRaw = JSON.parse(await fs.readFile(path.join(rawDir, 'raw.json'), 'utf8'));
   assert.equal(savedRaw.frontier.length, 2);
+});
+
+test('validationErrorsToFindings 把结构校验错误转换成可整改的 P0 发现', () => {
+  const findings = validationErrorsToFindings([
+    '主清单第 48 条正文含“材料未说明”等占位或元话语',
+    '漏洞条目数不等于 vulns.meta.targetN',
+  ]);
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings[0], {
+    severity: 'P0',
+    category: '结构校验',
+    line: null,
+    quote: '',
+    reason: '主清单第 48 条正文含“材料未说明”等占位或元话语',
+  });
+  assert.equal(findings[1].category, '结构校验');
+});
+
+test('buildRepairPrompt 会携带结构校验错误并指向完整日报修复', () => {
+  const prompt = buildRepairPrompt({
+    date: '2026-12-31',
+    report: '# AI 每日简报｜2026-12-31\n1. 示例\n',
+    audit: { findings: validationErrorsToFindings(['主清单第 48 条正文含占位或元话语']) },
+    raw: { meta: { targetN: 100 }, frontier: [], papers: [], githubTop20: [] },
+    vulns: { meta: { targetN: 50 }, vulns: [] },
+  });
+  assert.match(prompt, /结构校验/);
+  assert.match(prompt, /主清单第 48 条正文含占位或元话语/);
+  assert.match(prompt, /输出一份\*\*完整、可直接发布的修订版 Markdown 日报\*\*/);
 });

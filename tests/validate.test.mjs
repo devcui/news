@@ -196,16 +196,16 @@ function expectError(fixture, report, pattern) {
 test('合法：100 条主清单 + 50 条漏洞通过，统计口径正确', () => {
   const fixture = buildScenario({
     targetN: 100,
-    frontierCount: 80,
-    paperCount: 25,
+    frontierCount: 59,
+    paperCount: 40,
     githubCount: 20,
     vulnCount: 50,
   });
   const result = assertValid(fixture);
   assert.equal(result.stats.targetN, 100);
   assert.equal(result.stats.mainEntries, 100);
-  assert.equal(result.stats.paperEntries, 25);
-  assert.equal(result.stats.paperMinimum, 20);
+  assert.equal(result.stats.paperEntries, 40);
+  assert.equal(result.stats.paperMinimum, 40);
   assert.equal(result.stats.githubExpected, 20);
   assert.equal(result.stats.githubItems, 20);
   assert.equal(result.stats.vulnEntries, 50);
@@ -213,7 +213,7 @@ test('合法：100 条主清单 + 50 条漏洞通过，统计口径正确', () =
   assert.equal(result.warnings.length, 0);
 });
 
-test('合法：候选不足时按实际条数、论文不足 20 仅覆盖全部、漏洞不足 50 均通过', () => {
+test('合法：候选不足时按实际条数、论文不足 40 仅覆盖全部、漏洞不足 50 均通过', () => {
   const fixture = buildScenario({
     targetN: 5,
     frontierCount: 3,
@@ -291,27 +291,27 @@ test('主清单：编号跳号、重复或断号时报错', () => {
   expectError(fixture, fixture.report.replace('\n2. [', '\n7. ['), /主清单编号必须从 1 开始连续递增/);
 });
 
-test('论文：候选 20 篇至少选 20 篇；少于 20 时按 min(20,P) 自适应', () => {
+test('论文：候选达到 40 篇至少选 40 篇；少于 40 时按 min(40,P) 自适应', () => {
   const fixture = buildScenario({
     targetN: 100,
-    frontierCount: 100,
-    paperCount: 20,
+    frontierCount: 61,
+    paperCount: 40,
     githubCount: 0,
     vulnCount: 1,
   });
   const baseline = assertValid(fixture);
-  assert.equal(baseline.stats.paperEntries, 20);
-  assert.equal(baseline.stats.paperMinimum, 20);
+  assert.equal(baseline.stats.paperEntries, 40);
+  assert.equal(baseline.stats.paperMinimum, 40);
 
-  const unusedFrontierUrl = fixture.raw.frontier[99].url;
+  const unusedFrontierUrl = fixture.raw.frontier[60].url;
   const downgraded = fixture.report.replace(
     /(1\. \[论文第 1 篇[^\]]*\]\()[^)]+\)/,
     `$1${unusedFrontierUrl})`,
   );
   assert.notEqual(downgraded, fixture.report);
-  const r = expectError(fixture, downgraded, /主清单论文条目不足：.*只有 19 条.*min\(20, raw\.papers\.length\)=20 条/);
-  assert.equal(r.stats.paperEntries, 19);
-  assert.equal(r.stats.paperMinimum, 20);
+  const r = expectError(fixture, downgraded, /主清单论文条目不足：.*只有 39 条.*min\(40, raw\.papers\.length\)=40 条/);
+  assert.equal(r.stats.paperEntries, 39);
+  assert.equal(r.stats.paperMinimum, 40);
 
   const few = buildScenario({
     targetN: 20,
@@ -328,7 +328,7 @@ test('论文：候选 20 篇至少选 20 篇；少于 20 时按 min(20,P) 自适
     /(1\. \[论文第 1 篇[^\]]*\]\()[^)]+\)/,
     `$1${few.raw.frontier[19].url})`,
   );
-  const r2 = expectError(few, fewDowngraded, /主清单论文条目不足：.*只有 4 条.*min\(20, raw\.papers\.length\)=5 条/);
+  const r2 = expectError(few, fewDowngraded, /主清单论文条目不足：.*只有 4 条.*min\(40, raw\.papers\.length\)=5 条/);
   assert.equal(r2.stats.paperEntries, 4);
 });
 
@@ -362,6 +362,13 @@ test('GitHub 合集：顺序/名称、子项数量、中文说明、复制 raw�
   );
   expectError(fixture, shortDesc, /中文说明不足/);
 
+  const midDesc = fixture.report.replace(
+    /(   1\) \[acme\/tool-1\]\(https:\/\/github\.com\/acme\/tool-1\)：)[^\n]+/,
+    '$1这是一个开源文档检索工具，可离线构建知识库并回答中文问题，适合个人开发者。',
+  );
+  const rMid = expectError(fixture, midDesc, /中文说明不足：至少 40 个汉字/);
+  assert.ok(rMid.errors.some((e) => /至少 40 个汉字.*当前 34 个/.test(e)), rMid.errors.join('\n'));
+
   const copied = smallFixture();
   copied.raw.githubTop20[0].items[0].summary = GH_DESC;
   expectError(copied, copied.report, /直接复制了 raw 描述/);
@@ -379,6 +386,13 @@ test('正文质量启发式：过短、缺正文、无句末标点、英文标�
   const fixture = smallFixture();
   const short = fixture.report.replace(/(1\. \[[^\n]+\]\([^)]+\)\n)[^\n]+/, '$1太短。');
   expectError(fixture, short, /正文过短/);
+
+  const midShort = fixture.report.replace(
+    /(1\. \[[^\n]+\]\([^)]+\)\n)[^\n]+/,
+    '$1这是一个超过十二个汉字但不足四十个汉字的正文例子，用来验证新阈值。',
+  );
+  const rMid = expectError(fixture, midShort, /正文过短：至少需要 40 个汉字（当前 31 个）/);
+  assert.ok(rMid.errors.some((e) => /至少需要 40 个汉字（当前 31 个）/.test(e)), rMid.errors.join('\n'));
 
   const missing = fixture.report.replace(/(1\. \[[^\n]+\]\([^)]+\)\n)[^\n]+/, '$1');
   expectError(fixture, missing, /缺少正文/);
@@ -495,6 +509,13 @@ test('漏洞：缺字段、非法枚举、缺 CVE、编号与数量错误、编�
   const badExploit = fixture.report.replace('- 在野利用：是', '- 在野利用：疑似');
   expectError(fixture, badExploit, /“在野利用”取值非法/);
 
+  const shortWhat = fixture.report.replace(
+    '- 是什么：攻击者可构造恶意请求触发远程代码执行，影响默认配置下运行的服务进程。',
+    '- 是什么：攻击者可触发远程代码执行。影响服务进程。',
+  );
+  assert.notEqual(shortWhat, fixture.report);
+  expectError(fixture, shortWhat, /“是什么：”须至少 20 个汉字，写清漏洞成因、机制与影响（当前 18 个/);
+
   const noCve = fixture.report.replace('V1. [CVE-2026-1000 测试产品第 1 个远程代码执行漏洞]', 'V1. [测试产品第 1 个远程代码执行漏洞]');
   expectError(fixture, noCve, /标题中缺少 raw 漏洞编号/);
 
@@ -511,9 +532,50 @@ test('漏洞：缺字段、非法枚举、缺 CVE、编号与数量错误、编�
   const empty = buildScenario({ targetN: 3, frontierCount: 2, paperCount: 1, githubCount: 1, vulnCount: 0 });
   const fabricated = empty.report.replace(
     '没有合格且未读的漏洞候选。',
-    'V1. [CVE-2026-9999 测试产品漏洞](https://advisories.example.com/GHSA-2026-9999)\n- 是什么：攻击者可以触发远程代码执行，影响服务进程。\n- 影响谁：使用默认配置的部署环境。\n- 严重度：高\n- 在野利用：是\n- 修复：升级到 2.0 版本。',
+    'V1. [CVE-2026-9999 测试产品漏洞](https://advisories.example.com/GHSA-2026-9999)\n- 是什么：攻击者可以构造恶意请求触发远程代码执行，影响默认配置下运行的服务进程。\n- 影响谁：使用默认配置的部署环境。\n- 严重度：高\n- 在野利用：是\n- 修复：升级到 2.0 版本。',
   );
   expectError(empty, fabricated, /raw\.vulns 为空，不得编造漏洞条目/);
+});
+
+test('深度阈值回归：论文<40、正文<40汉字、GitHub子项<40汉字、漏洞是什么<20汉字都报错', () => {
+  const paperFixture = buildScenario({
+    targetN: 100,
+    frontierCount: 61,
+    paperCount: 40,
+    githubCount: 0,
+    vulnCount: 1,
+  });
+  const unusedFrontierUrl = paperFixture.raw.frontier[60].url;
+  const paperDowngraded = paperFixture.report.replace(
+    /(1\. \[论文第 1 篇[^\]]*\]\()[^)]+\)/,
+    `$1${unusedFrontierUrl})`,
+  );
+  expectError(
+    paperFixture,
+    paperDowngraded,
+    /主清单论文条目不足：.*只有 39 条.*min\(40, raw\.papers\.length\)=40 条/,
+  );
+
+  const bodyFixture = smallFixture();
+  const shortBody = bodyFixture.report.replace(
+    /(1\. \[[^\n]+\]\([^)]+\)\n)[^\n]+/,
+    '$1这里用一段超过十二个汉字但不足四十个汉字的正文说明深度阈值已经提高。',
+  );
+  expectError(bodyFixture, shortBody, /正文过短：至少需要 40 个汉字/);
+
+  const githubFixture = smallFixture();
+  const shortGithub = githubFixture.report.replace(
+    /(   1\) \[acme\/tool-1\]\(https:\/\/github\.com\/acme\/tool-1\)：)[^\n]+/,
+    '$1这是开源文档检索工具，可离线构建知识库，适合个人开发者使用。',
+  );
+  expectError(githubFixture, shortGithub, /中文说明不足：至少 40 个汉字/);
+
+  const vulnFixture = smallFixture();
+  const shortWhat = vulnFixture.report.replace(
+    '- 是什么：攻击者可构造恶意请求触发远程代码执行，影响默认配置下运行的服务进程。',
+    '- 是什么：攻击者可触发远程代码执行。影响服务进程。',
+  );
+  expectError(vulnFixture, shortWhat, /“是什么：”须至少 20 个汉字/);
 });
 
 test('兼容：BOM 与 CRLF 换行不影响解析', () => {
@@ -609,15 +671,22 @@ test('CLI：REPORT_FILE 环境变量可覆盖默认路径', () => {
   }
 });
 
-test('SKILL 契约：新路径、min(20,P)、G 动态、无旧模板与字数框', () => {
+test('SKILL 契约：新路径、min(40,P)、深度要求、G 动态、无旧模板', () => {
   const skillPath = path.join(REPO_ROOT, '.dsh', 'skills', 'ai-news-daily', 'SKILL.md');
   const skill = fs.readFileSync(skillPath, 'utf8');
   assert.ok(skill.split(/\r?\n/).length <= 180, 'SKILL.md 应不超过 180 行');
   assert.match(skill, /reports\/YYYY-MM\/YYYY_MM_DD\.md/);
-  assert.match(skill, /min\(20,\s*P\)/);
+  assert.match(skill, /min\(40,\s*P\)/);
   assert.match(skill, /GitHub 当日 AI 项目 Top \$?\{?G\}?/);
   assert.match(skill, /## 漏洞情报/);
   assert.match(skill, /参考资料/);
+  assert.match(skill, /2\s*[–-]\s*5\s*句/);
+  assert.match(skill, /40 个汉字/);
+  assert.match(skill, /20 个汉字/);
+  assert.match(skill, /核心设计\/技术路线或差异/);
+  assert.match(skill, /适合谁/);
+  assert.match(skill, /CSV/);
+  assert.match(skill, /不生成任何单独文件/);
   assert.doesNotMatch(skill, /今日速览|重点深读|AI 前沿动态/);
-  assert.doesNotMatch(skill, /REQUIRED_H2|90\s*[–-]?\s*120\s*字|2\s*[–-]\s*5\s*句/);
+  assert.doesNotMatch(skill, /REQUIRED_H2|90\s*[–-]?\s*120\s*字|min\(20,\s*P\)/);
 });

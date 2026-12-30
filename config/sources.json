@@ -9,7 +9,8 @@
       "kind": "lab",
       "limit": 4,
       "lookbackDays": 10,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "deepmind",
@@ -19,7 +20,8 @@
       "kind": "lab",
       "limit": 4,
       "lookbackDays": 10,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "hf-blog",
@@ -29,7 +31,8 @@
       "kind": "lab",
       "limit": 4,
       "lookbackDays": 7,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "simon-willison",
@@ -89,7 +92,8 @@
       "kind": "newsletter",
       "limit": 2,
       "lookbackDays": 14,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "lesswrong",
@@ -109,7 +113,8 @@
       "kind": "forum",
       "limit": 3,
       "lookbackDays": 7,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "devto-ai",
@@ -119,7 +124,8 @@
       "kind": "forum",
       "limit": 4,
       "lookbackDays": 7,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "qbitai",
@@ -129,7 +135,8 @@
       "kind": "media",
       "limit": 8,
       "lookbackDays": 7,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "v2ex",
@@ -159,7 +166,8 @@
       "kind": "forum",
       "limit": 8,
       "lookbackDays": 7,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "hatena-it",
@@ -229,7 +237,8 @@
       "kind": "lab",
       "limit": 3,
       "lookbackDays": 14,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "bair",
@@ -239,7 +248,8 @@
       "kind": "lab",
       "limit": 3,
       "lookbackDays": 14,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "aws-ml",
@@ -299,7 +309,8 @@
       "kind": "media",
       "limit": 4,
       "lookbackDays": 7,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "ainow",
@@ -309,7 +320,8 @@
       "kind": "media",
       "limit": 4,
       "lookbackDays": 7,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "qiita-ai",
@@ -319,7 +331,8 @@
       "kind": "forum",
       "limit": 5,
       "lookbackDays": 7,
-      "filter": "none"
+      "filter": "none",
+      "aiExempt": true
     },
     {
       "id": "kakao-tech",
@@ -365,8 +378,8 @@
     "hfDates": 3,
     "arxiv": 12,
     "targetTotal": 100,
-    "targetPapers": 25,
-    "minPapers": 20,
+    "targetPapers": 40,
+    "minPapers": 30,
     "frontierPerFeed": 4,
     "frontierCclankCap": 12,
     "frontierHnCap": 10,
@@ -382,7 +395,8 @@
     "readabilityMinSummary": 300,
     "hnExcerptMaxChars": 1200,
     "githubSearchPerPage": 50,
-    "githubReadmeMaxChars": 1200
+    "githubReadmeMaxChars": 4200,
+    "githubReadmeMaxBytes": 2097152
   },
   "cclankSources": [
     {
@@ -440,7 +454,8 @@
       "lang": "en",
       "kind": "newsletter",
       "fetchLimit": 20,
-      "timeoutMs": 90000
+      "timeoutMs": 90000,
+      "aiExempt": true
     },
     {
       "id": "aihot",
@@ -458,7 +473,8 @@
       "lang": "en",
       "kind": "newsletter",
       "fetchLimit": 15,
-      "timeoutMs": 75000
+      "timeoutMs": 75000,
+      "aiExempt": true
     },
     {
       "id": "latentspace_ainews",
@@ -467,7 +483,8 @@
       "lang": "en",
       "kind": "newsletter",
       "fetchLimit": 15,
-      "timeoutMs": 75000
+      "timeoutMs": 75000,
+      "aiExempt": true
     }
   ]
 }

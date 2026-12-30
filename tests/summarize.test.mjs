@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMainPrompt, buildVulnPrompt } from '../scripts/summarize.mjs';
+import {
+  buildMainPrompt,
+  buildVulnPrompt,
+  FRONTIER_SUMMARY_LIMIT,
+  PAPER_SUMMARY_LIMIT,
+  GITHUB_BUNDLE_SUMMARY_LIMIT,
+  GITHUB_ITEM_SUMMARY_LIMIT,
+  VULN_SUMMARY_LIMIT,
+} from '../scripts/summarize.mjs';
 
 const raw = {
   meta: { targetN: 3 },
@@ -67,9 +75,64 @@ test('主清单提示包含规则、候选、GitHub 聚合与目标条数', () =
   assert.match(prompt, /Test Paper/);
   assert.match(prompt, /acme\/tool/);
   assert.match(prompt, /GitHub 聚合条目 1 条/);
+  assert.match(prompt, /每条写 2–5 句（约 100–220 个汉字）/);
+  assert.match(prompt, /至少包含 2 个来自材料的具体事实细节/);
+  assert.match(prompt, /并说明为什么重要\/影响谁/);
+  assert.match(prompt, /材料池共有 1 篇，本次至少保留 1 篇/);
+  assert.match(prompt, /达到 40 篇时至少保留 40 篇/);
+  assert.match(prompt, /讲清四点：是什么、核心设计\/技术路线或与其他项目的差异、为什么火\/值得看（热度依据）、适合谁/);
+  assert.match(prompt, /约 70–140 个汉字/);
+  assert.match(prompt, /min\(40, 候选论文数\)/);
+  assert.doesNotMatch(prompt, /能一句话说清就不写两句/);
+  assert.doesNotMatch(prompt, /至少保留 20 篇/);
   assert.match(prompt, /只输出中文/);
   assert.match(prompt, /用短句/);
   assert.doesNotMatch(prompt, /name: ai-news-daily/);
+});
+
+test('摘要上限常量精确生效，长材料按新上限裁剪', () => {
+  assert.equal(FRONTIER_SUMMARY_LIMIT, 3600);
+  assert.equal(PAPER_SUMMARY_LIMIT, 2000);
+  assert.equal(GITHUB_BUNDLE_SUMMARY_LIMIT, 1200);
+  assert.equal(GITHUB_ITEM_SUMMARY_LIMIT, 2200);
+  assert.equal(VULN_SUMMARY_LIMIT, 2600);
+
+  const deepRaw = JSON.parse(JSON.stringify(raw));
+  deepRaw.frontier[0].summary = 'A'.repeat(5000);
+  deepRaw.papers[0].abstract = 'B'.repeat(3000);
+  deepRaw.githubTop20[0].summary = 'C'.repeat(2000);
+  deepRaw.githubTop20[0].items[0].summary = 'D'.repeat(4000);
+  const prompt = buildMainPrompt({ date: '2026-12-30', raw: deepRaw, adapterSkill, sepiaSkill: '' });
+  assert.ok(prompt.includes(`${'A'.repeat(3600)}…`), 'frontier 摘要应裁剪到 3600 字符');
+  assert.ok(!prompt.includes('A'.repeat(3601)));
+  assert.ok(prompt.includes(`${'B'.repeat(2000)}…`), '论文摘要应裁剪到 2000 字符');
+  assert.ok(!prompt.includes('B'.repeat(2001)));
+  assert.ok(prompt.includes(`${'C'.repeat(1200)}…`), 'GitHub bundle 说明应裁剪到 1200 字符');
+  assert.ok(!prompt.includes('C'.repeat(1201)));
+  assert.ok(prompt.includes(`${'D'.repeat(2200)}…`), 'GitHub 单项说明应裁剪到 2200 字符');
+  assert.ok(!prompt.includes('D'.repeat(2201)));
+
+  const deepVulns = JSON.parse(JSON.stringify(vulns));
+  deepVulns.vulns[0].summary = 'E'.repeat(4000);
+  const vulnPrompt = buildVulnPrompt({ date: '2026-12-30', vulns: deepVulns, adapterSkill, sepiaSkill: '' });
+  assert.ok(vulnPrompt.includes(`${'E'.repeat(2600)}…`), '漏洞公告内容应裁剪到 2600 字符');
+  assert.ok(!vulnPrompt.includes('E'.repeat(2601)));
+});
+
+test('论文下限随候选数取 min(40, P)', () => {
+  const manyPapers = JSON.parse(JSON.stringify(raw));
+  manyPapers.meta.targetN = 45;
+  manyPapers.frontier = [];
+  manyPapers.githubTop20 = [];
+  manyPapers.papers = Array.from({ length: 45 }, (_, i) => ({
+    title: `Paper ${i + 1}`,
+    url: `https://arxiv.org/abs/2612.${String(10000 + i)}`,
+    abstract: `Abstract ${i + 1}.`,
+    authors: ['Author'],
+  }));
+  const prompt = buildMainPrompt({ date: '2026-12-30', raw: manyPapers, adapterSkill, sepiaSkill: '' });
+  assert.match(prompt, /材料池共有 45 篇，本次至少保留 40 篇/);
+  assert.match(prompt, /候选多于 40 篇时优先选高质量论文，但入选数不得低于 40 篇/);
 });
 
 test('主清单提示在缺少 sepia 时不追加其规则', () => {
@@ -88,6 +151,9 @@ test('漏洞提示包含 V 编号范围、标签和规则', () => {
   assert.match(prompt, /CVE-2026-0001/);
   assert.match(prompt, /漏洞情报/);
   assert.match(prompt, /只输出中文/);
+  assert.match(prompt, /原因|成因/);
+  assert.match(prompt, /讲清漏洞成因、触发机制与影响后果，不少于 2 句且至少 20 个汉字/);
+  assert.match(prompt, /不要输出 CSV 或单独文件/);
 });
 
 test('没有漏洞材料时生成 0 条说明，不编造 V 条目', () => {

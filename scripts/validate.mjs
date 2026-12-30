@@ -18,9 +18,10 @@ import { fileURLToPath } from 'node:url';
 
 export const MAX_MAIN_ITEMS = 100;
 export const MAX_VULN_ITEMS = 50;
-export const PAPER_MIN_MAIN_ITEMS = 20;
-export const MAIN_BODY_MIN_CHINESE = 12;
-export const GITHUB_ITEM_MIN_CHINESE = 8;
+export const PAPER_MIN_MAIN_ITEMS = 40;
+export const MAIN_BODY_MIN_CHINESE = 40;
+export const GITHUB_ITEM_MIN_CHINESE = 40;
+export const VULN_WHAT_MIN_CHINESE = 20;
 export const SEVERITY_VALUES = ['严重', '高', '中', '低', '未标注'];
 export const EXPLOITED_VALUES = ['是', '否', '未知'];
 export const VULN_FIELDS = ['是什么', '影响谁', '严重度', '在野利用', '修复'];
@@ -1059,7 +1060,7 @@ export function validateReport(reportText, options = {}) {
   }
   if (paperEntries < stats.paperMinimum) {
     errors.push(
-      `主清单论文条目不足：标题链接命中 raw.papers 的条目只有 ${paperEntries} 条，低于下限 min(20, raw.papers.length)=${stats.paperMinimum} 条`,
+      `主清单论文条目不足：标题链接命中 raw.papers 的条目只有 ${paperEntries} 条，低于下限 min(40, raw.papers.length)=${stats.paperMinimum} 条`,
     );
   }
 
@@ -1150,7 +1151,7 @@ export function validateReport(reportText, options = {}) {
         const hanCount = countChinese(desc);
         if (hanCount < GITHUB_ITEM_MIN_CHINESE) {
           errors.push(
-            `${itemPrefix}中文说明不足：至少 ${GITHUB_ITEM_MIN_CHINESE} 个汉字，讲清核心贡献/用途/为何值得看（当前 ${hanCount} 个）`,
+            `${itemPrefix}中文说明不足：至少 ${GITHUB_ITEM_MIN_CHINESE} 个汉字，讲清是什么、核心设计/技术路线或差异、为什么火/值得看、适合谁（当前 ${hanCount} 个）`,
           );
         }
         if (expected.description && desc === expected.description.trim()) {
@@ -1319,8 +1320,17 @@ export function validateReport(reportText, options = {}) {
               errors.push(
                 `${prefix}“${label}：”须至少有 2 个有效字/字符的具体内容，当前为“${value}”（第 ${occurrence.lineNo} 行）`,
               );
-            } else if (label === '是什么' && isPlaceholder(value)) {
-              warnings.push(`${prefix}“是什么”疑似占位/空泛内容，材料不足以说明核心事实时宁可不选该漏洞`);
+            }
+            if (label === '是什么') {
+              const hanCount = countChinese(value);
+              if (hanCount < VULN_WHAT_MIN_CHINESE) {
+                errors.push(
+                  `${prefix}“是什么：”须至少 ${VULN_WHAT_MIN_CHINESE} 个汉字，写清漏洞成因、机制与影响（当前 ${hanCount} 个，第 ${occurrence.lineNo} 行）`,
+                );
+              }
+              if (isPlaceholder(value)) {
+                warnings.push(`${prefix}“是什么”疑似占位/空泛内容，材料不足以说明核心事实时宁可不选该漏洞`);
+              }
             }
           }
         }

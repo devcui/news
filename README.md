@@ -3,17 +3,16 @@
 <!-- REPORTS_INDEX_START -->
 ## 日报索引
 
-- **2026-12**
-  - [2026_12_31](reports/2026-12/2026_12_31.md)
+暂无日报
 <!-- REPORTS_INDEX_END -->
 
 ## 项目说明
 
-这个仓库在 GitHub Actions 上每天自动生成一篇简体中文 AI 日报。它从固定的公开来源采集新闻、社区讨论、GitHub 项目和论文，另外从公开漏洞公告里筛选未读过的漏洞情报；程序先完成过滤和去重，再由 DeepSeek Harness（DSH）按项目规则整理成报告，校验通过后把报告、README 索引、去重状态和同步后的技能一起提交回仓库。
+这个仓库在 GitHub Actions 上每天自动生成一篇简体中文 AI 日报。它从固定的公开来源采集新闻、社区讨论、GitHub 项目和论文；其中 RSS 和社区候选先按标题命中强 AI 信号词来过滤，纯 AI 来源按白名单免检，论文和 GitHub 则来自 AI 论文源与 AI 主题检索。另外，它从公开漏洞公告里筛选未读过的漏洞情报。程序先完成过滤和去重，再由 DeepSeek Harness（DSH）按项目规则整理成报告，校验通过后把报告、README 索引、去重状态和同步后的技能一起提交回仓库。
 
 它解决的问题很具体：每天要看的 AI 信息很多，来源又分散在英文、中文、日文、韩文站点里；手工整理耗时，直接让模型自由发挥又容易漏掉出处、写错数字或重复写旧闻。这里把“取哪些数、怎么去重、写多少条、每条必须有哪些字段”交给程序校验，把“筛选、排序、中文重写”交给 DSH，减少临场发挥。
 
-产出是仓库里的 Markdown 文件，不是网站，也不是实时资讯流。来源站点用什么语言发布，不影响最终报告使用中文：
+产出只是仓库里的一个 Markdown 文件，不是网站，也不是实时资讯流；不导出 CSV，也不生成单独的漏洞 CSV、表格或附件。来源站点用什么语言发布，不影响最终报告使用中文：
 
 ```text
 reports/YYYY-MM/YYYY_MM_DD.md
@@ -23,32 +22,32 @@ reports/YYYY-MM/YYYY_MM_DD.md
 
 ## 日报里有什么
 
-每篇报告由两部分组成，不再使用旧版的六板块分组结构：先是一份连续编号的主清单，后面是单独的漏洞情报段。所有正文使用简体中文；模型名、项目名、产品名、CVE 编号等专有名词可以保留原文。
+每篇报告由两部分组成，不再使用旧版的六板块分组结构：先是一份连续编号的主清单，后面是单独的漏洞情报段。所有正文使用简体中文；模型名、项目名、产品名、CVE 编号等专有名词可以保留原文。50 条漏洞只写在这份日报的 `## 漏洞情报` 段里，不会另外导出 CSV 或独立报告。
 
 ### 主清单
 
-- 目标最多 100 条，编号从 `1` 连续到 `N`。`N` 是采集和去重后实际选定的条数；候选不足时按实际数量收录，并在数据说明里写明，不会凑满 100 条。
-- 每条写成 `N. [中文标题](原始链接)`，下面用自然中文讲清发生了什么、关键数字或方法、为什么值得看。正文没有固定字数上限，但每条至少要有 12 个汉字并以句末标点结束；标题、链接和事实都必须来自此次采集材料。
-- 论文、新闻社区内容和 GitHub 合集都放在同一份主清单里，不单开板块。论文候选池至少有 20 篇（不足时采集阶段直接报错），主清单中论文条目不少于 `min(20, P)`（`P` 为候选池篇数）。
-- GitHub 项目合集只占 1 条主清单，例如标题 `GitHub 当日 AI 项目 Top 13`（数字是本次实际项目数，不是写死的 20）。合集内部按采集顺序逐项列出 `1) [owner/repo](仓库链接)：中文说明`，每项说明至少 8 个汉字；子项不单独占用主清单编号。
+- 目标 100 条，编号从 `1` 连续到 `N`，不分组、不加栏目小标题。候选充足时构成为：frontier 59 条、论文 40 条、GitHub Top 20 整组计 1 条，合计 100 条。`N` 是采集和去重后实际选定的条数；候选不足时按实际数量收录，并在数据说明里写明，不会凑满 100 条。
+- 每条写成 `N. [中文标题](原始链接)`，下面用 2–5 句、约 100–220 个汉字讲清发生了什么、至少 2 个来自材料的具体事实细节（数字、版本、主体、方法、机制或结果）以及为什么重要、影响谁。正文的深度要求来自写作规则；`validate` 另外设置了防呆下限：主正文至少 40 个汉字并以句末标点结束。标题、链接和事实都必须来自此次采集材料。
+- 论文、新闻社区内容和 GitHub 合集都放在同一份主清单里，不单开板块。论文候选目标 40 篇、至少 30 篇：先由 `dailypaper-skills` 选取，去重后不足 30 篇时用 Hugging Face Daily Papers 与 arXiv 原生接口回退合并再选，仍不足 30 篇则采集阶段直接报错；主清单中论文条目不少于 `min(40, P)`（`P` 为候选池篇数）：候选池达到 40 篇时至少保留 40 篇论文，30 到 39 篇时保留全部。
+- GitHub 项目合集只占 1 条主清单，例如标题 `GitHub 当日 AI 项目 Top 13`（数字是本次实际项目数，不是写死的 20）。合集内部按采集顺序逐项列出 `1) [owner/repo](仓库链接)：中文说明`；每项写 2–3 句、约 70–140 个汉字，讲清是什么、核心设计或技术路线（与其他项目的差异）、为什么火或值得看（热度依据）、适合谁用，写成单一自然段，不加字段标签或小标题；`validate` 的防呆下限是每个子项至少 40 个汉字。子项不单独占用主清单编号。抓取仓库材料时，单个仓库 README 最多读取 2 MiB（2,097,152 字节），最多取 4200 字符，提示词中每个仓库最多提供 2200 字符，要求模型基于材料重写而不是照抄仓库描述。
 - 主清单最后一行是唯一的 `> 数据说明：……`，写明日期、总条数 N、来源构成、去重口径，以及候选不足时的实际收录说明。全文没有分组标题、标签、表格、代码块或旧固定字段。
 
 ### 漏洞情报
 
-漏洞段以唯一的二级标题 `## 漏洞情报` 开始，目标 50 条，最多 50 条，编号从 `V1` 连续到 `VM`：
+漏洞段以唯一的二级标题 `## 漏洞情报` 开始，目标 50 条、最多 50 条，编号从 `V1` 连续到 `VM`；它只出现在日报正文里，不另外导出 CSV 或独立漏洞报告。每条仍固定为五个字段，但说明深度比旧版更强：
 
 ```text
 V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
-- 是什么：漏洞类型、成因与影响后果。
+- 是什么：漏洞类型、触发条件或成因，以及可能造成的数据泄露、远程代码执行或服务中断等后果。
 - 影响谁：受影响的产品、版本或部署条件。
 - 严重度：高
 - 在野利用：是
 - 修复：升级到已修复版本或缓解措施。
 ```
 
-每条漏洞固定包含 5 个各占一行的字段：`是什么`、`影响谁`、`严重度`、`在野利用`、`修复`。`严重度` 只能取 `严重`、`高`、`中`、`低`、`未标注`；`在野利用` 只能取 `是`、`否`、`未知`；公告没有写的内容写“公告未说明”或“未知”，不能猜版本或补细节。标题含中文，材料里有 CVE 编号时标题必须出现该 CVE 编号；链接只能来自本次漏洞采集材料。
+每条漏洞固定包含 5 个各占一行的字段：`是什么`、`影响谁`、`严重度`、`在野利用`、`修复`。`是什么` 必须基于公告内容用不少于 2 句中文讲清漏洞成因、触发机制和影响后果，至少 20 个汉字，不能只写漏洞类型、复述标题或写占位；其余字段也必须有实际内容。`严重度` 只能取 `严重`、`高`、`中`、`低`、`未标注`；`在野利用` 只能取 `是`、`否`、`未知`；公告没有写的内容写“公告未说明”或“未知”，不能猜版本或补细节。标题含中文，材料里有 CVE 编号时标题必须出现该 CVE 编号；链接只能来自本次漏洞采集材料。
 
-合格且未读的漏洞不足 50 条时，按实际数量 `M` 收录并写明“合格候选不足，未凑数”；一条都没有时仍保留 `## 漏洞情报` 标题和一句说明，不输出 V 条目。漏洞段最后一行同样是 `> 数据说明：……`，写明 M、来源覆盖与缺失情况。
+合格且未读的漏洞不足 50 条时，按实际数量 `M` 收录并写明“合格候选不足，未凑数”。若一条合格且未读的候选都没有，`collect:vulns` 会直接报错并停止本次运行，不会写出空漏洞材料，也不会静默生成一个没有 V 条目的漏洞段；生成和校验规则保留的 `M = 0` 分支只用于人工提供空漏洞材料时的防御。漏洞段最后一行同样是 `> 数据说明：……`，写明 M、来源覆盖与缺失情况。
 
 ### 格式示意
 
@@ -56,17 +55,17 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 # AI 每日简报｜YYYY-MM-DD
 
 1. [中文标题](原始链接)
-正文用自然中文说明核心事实、关键数字或方法，以及为什么值得看。
+正文用两到五句话、约一百到两百二十个汉字说明核心事实，至少给出两个具体数字、方法或结果，并说明为什么重要、适合谁看。
 
 2. [中文标题](原始链接)
 正文。
 
-> 数据说明：YYYY-MM-DD；主清单共 N 条，其中 frontier X 条、论文 P 条、GitHub Top G 计 1 条（含 G 个项目）；已按去重规则过滤历史已见和同轮重复。
+> 数据说明：YYYY-MM-DD；主清单共 N 条，其中 frontier X 条、论文入选 R 篇（不少于 min(40, 候选论文数) 篇）、GitHub Top G 计 1 条（含 G 个项目）；同一材料只计一次，已按去重规则过滤历史已见和同轮重复，frontier 候选已做 AI 相关性筛选。
 
 ## 漏洞情报
 
 V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
-- 是什么：……
+- 是什么：漏洞类型、触发方式、成因和可能后果，至少二十个汉字。
 - 影响谁：……
 - 严重度：高
 - 在野利用：是
@@ -75,13 +74,13 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 > 数据说明：YYYY-MM-DD；本日漏洞情报 M 条；来源覆盖情况……
 ```
 
-`npm run validate` 会检查报告结构、编号是否连续、主清单与漏洞数量是否和本次采集的 `raw.meta.targetN` / `vulns.meta.targetN` 一致、论文下限、GitHub 合集是否完整、所有链接是否来自对应的 `raw.json` / `vulns.json`（包括标题链接和正文链接，禁止材料之外的链接）、漏洞字段与枚举值、数据说明等。它不判断“哪条更重要”或“事实表述是否准确”，这部分仍由写作规则和人工复核负责。
+`npm run validate` 会检查报告结构、编号是否连续、主清单与漏洞数量是否和本次采集的 `raw.meta.targetN` / `vulns.meta.targetN` 一致、论文下限 `min(40, P)`、GitHub 合集是否完整、主正文至少 40 个汉字、GitHub 子项至少 40 个汉字、漏洞五字段与枚举值、`是什么` 至少 20 个汉字、所有链接是否来自对应的 `raw.json` / `vulns.json`（包括标题链接和正文链接，禁止材料之外的链接）、数据说明等。它不判断“哪条更重要”或“事实表述是否准确”，这部分仍由写作规则和人工复核负责。
 
 ## 每天什么时候出
 
-- 定时任务使用 cron `0 16 * * *`：每天 UTC 16:00 触发，对应次日 Asia/Shanghai 00:00。
-- 报告日期按 Asia/Shanghai 的日历日期计算，不按 UTC 日期。例如 UTC 12 月 30 16:00 触发的运行，对应 12 月 31 日的报告，文件是 `reports/2026-12/2026_12_31.md`。
-- GitHub Actions 的定时触发可能有几分钟或更久的延迟；延迟时仍按上海日期（或显式指定的日期）计算报告日期。
+- 定时任务使用 cron `0 22 * * *`：每天 UTC 22:00 触发，对应次日 Asia/Shanghai 06:00；原 00:00 档已改为北京时间早上 06:00。
+- 报告日期按运行开始时的 Asia/Shanghai 日历日期计算，不按 UTC 日期。例如 UTC 12 月 30 日 22:00（北京时间 12 月 31 日 06:00）触发的运行，报告日期是 12 月 31 日，文件是 `reports/2026-12/2026_12_31.md`。
+- GitHub Actions 的定时触发可能有几分钟或更久的延迟；报告日期仍按上海日期（或显式指定的日期）计算。
 - 当天的报告文件已经存在时，工作流会在检查阶段直接跳过后续所有步骤，不覆盖已有报告，不重复采集、生成或提交。
 
 ## 怎么手动触发
@@ -112,7 +111,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 
 ## 整体流程：GitHub Actions 每天执行什么
 
-工作流文件是 `.github/workflows/daily.yml`，只使用 GitHub 官方动作（`actions/checkout@v4`、`actions/setup-node@v4`、`actions/setup-python@v5`、`actions/upload-artifact@v4`）。任务总超时 60 分钟；并发组 `ai-daily-news` 不允许取消正在进行的运行。
+工作流文件是 `.github/workflows/daily.yml`，只使用 GitHub 官方动作（`actions/checkout@v4`、`actions/setup-node@v4`、`actions/setup-python@v5`、`actions/upload-artifact@v4`）。任务总超时 150 分钟；并发组 `ai-daily-news` 不允许取消正在进行的运行。
 
 | 顺序 | 步骤 | 做什么 | 关键配置和产出 |
 | --- | --- | --- | --- |
@@ -126,13 +125,13 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | 8 | 安装 Python 依赖 | `python -m pip install -r .dsh/skills/news-aggregator-skill/requirements.txt`（超时 5 分钟） | 只安装 `requests`、`beautifulsoup4` 等轻量依赖，不安装 Playwright |
 | 9 | 采集主清单候选 | `npm run collect`（超时 20 分钟；环境变量 `REPORT_DATE`、`GITHUB_TOKEN`） | 生成 `raw/<date>/raw.json`、`raw/<date>/raw.md`；`raw/` 被 `.gitignore` 忽略 |
 | 10 | 采集漏洞情报 | `npm run collect:vulns`（超时 10 分钟；`REPORT_DATE`、`GITHUB_TOKEN`、`NVD_API_KEY`，`NEWS_VULN_STATE_FILE=state/vuln-seen.json`） | 生成 `raw/<date>/vulns.json`、`raw/<date>/vulns.md`；这个脚本只读取漏洞去重状态，不写入 |
-| 11 | 生成报告 | `npm run summarize`（超时 30 分钟；`DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}`，`DSH_TIMEOUT_MS=840000`） | DSH headless 分两次调用：先写主清单，再写漏洞段；成功才写入 `$REPORT_FILE`。提示词、原始输出、错误日志留在 `raw/<date>/` |
+| 11 | 生成报告 | `npm run summarize`（超时 30 分钟；`DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}`，`DSH_TIMEOUT_MS=840000`） | DSH headless 分两次调用：先写主清单（100 条、论文 40 条目标、正文 2–5 句深度），再写漏洞段（50 条、五字段、`是什么` ≥20 汉字）；成功才写入 `$REPORT_FILE`。提示词、原始输出、错误日志留在 `raw/<date>/` |
 | 12 | 校验报告 | `npm run validate`（超时 5 分钟；`REPORT_DATE`） | 校验失败立即退出，不执行后面的记录状态和提交 |
 | 13 | 更新 README 索引 | `node scripts/update-readme-index.mjs`（超时 5 分钟） | 根据 `reports/` 重新生成 README 顶部标记之间的索引 |
 | 14 | 记录去重状态 | `npm run commit-state`（超时 5 分钟） | 只在第 12 步通过后运行；把本次最终候选写入 `state/seen.json` 和 `state/vuln-seen.json` |
 | 15 | 提交并推送 | 配置 bot 身份，暂存报告、README、`state/seen.json`、`state/vuln-seen.json`、`skills.lock.json` 和同步过的三个技能目录（超时 10 分钟） | 没有暂存变化则正常结束；否则提交 `chore: publish AI daily report <REPORT_DATE>`，最多 3 次执行 `git pull --rebase origin main && git push origin HEAD:main`；不强制推送 |
 
-失败时，工作流最后会尝试用 `actions/upload-artifact@v4` 上传诊断文件（名称为 `daily-debug-<run_id>`，保留 7 天）：`raw/<date>/` 下的采集材料、提示词、模型原始输出和 DSH stderr，以及两个 state 文件和 `skills.lock.json`。`raw/` 不会进入仓库；上传与否以文件实际存在为准。
+失败时，工作流最后会尝试用 `actions/upload-artifact@v4` 上传诊断文件（名称为 `daily-debug-<run_id>`，保留 7 天）：`raw/<date>/` 下的采集材料、提示词、模型原始输出和 DSH stderr，以及两个 state 文件和 `skills.lock.json`。`raw/` 不会进入仓库；上传与否以文件实际存在为准。工作流没有 CSV 生成或上传步骤，不会把日报或漏洞导出成 CSV 产物。
 
 几个关键约束：
 
@@ -147,10 +146,10 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 
 | 技能 | 来源与归属 | 在流程里做什么 | 运行方式与回退 |
 | --- | --- | --- | --- |
-| `news-aggregator-skill` | 上游 `cclank/news-aggregator-skill`（MIT），由 `skills.lock.json` 跟踪；仓库内 `.dsh/skills/news-aggregator-skill` 是隔离副本 | 采集编排：用 `fetch_news.py` 抓 Hacker News、Dev.to、Lobsters、AI Newsletters、AIHOT、Import AI、Latent Space AINews 这 7 个子源；用 `fetch_user_feeds.py` 按项目生成的 OPML 抓 `config/sources.json` 里配置的 35 个 RSS/Atom 源 | 在 `collect` 阶段由 `scripts/collect.mjs` 直接调用。技能调用失败时，本项目 `collect.mjs` 负责回退：Hacker News、Dev.to、Lobsters 回退到各自的公开接口，多语 RSS 回退到本项目的原生 RSS/Atom 解析；每个来源的成功、回退或失败状态都写入 `raw.meta.sources`。它的反捏造、统一中文条目等写作方法只作为参考资料，不执行其中的交互命令 |
-| `dailypaper-skills` | 上游 `huangkiki/dailypaper-skills`（Apache-2.0），由 `skills.lock.json` 跟踪；仓库内 `.dsh/skills/dailypaper-skills` 是隔离副本 | 论文与 GitHub 采集：`fetch_and_score.py` 抓取并筛选 Hugging Face Daily Papers / arXiv 论文；`fetch_trending.py` 抓取 GitHub Trending 项目 | 在 `collect` 阶段由 `scripts/collect.mjs` 调用。论文候选按关键词和配置打分，取近 3 天、目标 25 篇、至少 20 篇；dailypaper 调用失败或去重后候选不足 20 篇时，用 HF Daily Papers 与 arXiv 原生接口回退合并后再选，仍不足 20 篇则采集报错。GitHub Trending 失败或为空时回退 GitHub Search API。其论文与项目条目的“2–3 点事实 + 影响/创新视角”方法只作写作参考 |
+| `news-aggregator-skill` | 上游 `cclank/news-aggregator-skill`（MIT），由 `skills.lock.json` 跟踪；仓库内 `.dsh/skills/news-aggregator-skill` 是隔离副本 | 采集编排：用 `fetch_news.py` 抓 Hacker News、Dev.to、Lobsters、AI Newsletters、AIHOT、Import AI、Latent Space AINews 这 7 个子源；用 `fetch_user_feeds.py` 按项目生成的 OPML 抓 `config/sources.json` 里配置的 35 个 RSS/Atom 源 | 在 `collect` 阶段由 `scripts/collect.mjs` 直接调用。技能调用失败时，本项目 `collect.mjs` 负责回退：Hacker News、Dev.to、Lobsters 回退到各自的公开接口，多语 RSS 回退到本项目的原生 RSS/Atom 解析；每个来源的成功、回退或失败状态都写入 `raw.meta.sources`。采集回来的 RSS 与社区候选在入选前按标题做强信号 AI 相关性过滤，纯 AI 来源按白名单免检，非 AI 内容不会进入主清单。它的反捏造、统一中文条目等写作方法只作为参考资料，不执行其中的交互命令 |
+| `dailypaper-skills` | 上游 `huangkiki/dailypaper-skills`（Apache-2.0），由 `skills.lock.json` 跟踪；仓库内 `.dsh/skills/dailypaper-skills` 是隔离副本 | 论文与 GitHub 采集：`fetch_and_score.py` 抓取并筛选 Hugging Face Daily Papers / arXiv 论文；`fetch_trending.py` 抓取 GitHub Trending 项目 | 在 `collect` 阶段由 `scripts/collect.mjs` 调用。论文候选按关键词和配置打分，取近 3 天、目标 40 篇、至少 30 篇；dailypaper 调用失败或去重后候选不足 30 篇时，用 HF Daily Papers 与 arXiv 原生接口回退合并后再选，仍不足 30 篇则采集报错。GitHub Trending 失败或为空时回退 GitHub Search API，并尽力抓取各仓库 README 摘要（单仓库最多 4200 字符）。其论文与项目条目的“事实 + 影响/创新视角”方法只作写作参考 |
 | `sepia` | 上游 `Nanako0129/sepia`（MIT），由 `skills.lock.json` 跟踪；仓库内 `.dsh/skills/sepia` 是隔离副本 | 中文精简审校：提供“一题一条、中文重写、事实与判断分开、先说中心思想再给要点、短句清楚、反幻觉”等编辑原则 | 只在 `summarize` 阶段由 `scripts/summarize.mjs` 读取其 `SKILL.md` 文本并放入 DSH 提示词，作为写作参考；不运行 sepia 的任何脚本、菜单、安装或更新命令，也不把它的模板/固定字段当成报告规则 |
-| `ai-news-daily` | 本项目自有 `.dsh/skills/ai-news-daily`，不在上游同步列表里 | 项目适配层，只管最终规则：日报结构、主清单和漏洞段的数量与编号、固定字段、链接与证据约束、参考技能冲突时的优先级、输出前自检 | `summarize.mjs` 读取其 `SKILL.md` 全文并放进两次 DSH 提示词（主清单和漏洞段）。它不负责采集，也不调用工具；DSH 在 headless 模式下按这些规则整理材料，不联网、不抓正文、不运行脚本 |
+| `ai-news-daily` | 本项目自有 `.dsh/skills/ai-news-daily`，不在上游同步列表里 | 项目适配层，只管最终规则：日报结构、主清单和漏洞段的数量与编号、正文 2–5 句约 100–220 个汉字及至少 2 个具体事实的深度要求、GitHub 子项 2–3 句约 70–140 个汉字并讲清设计/热度/适用对象、漏洞五字段及 `是什么` ≥20 个汉字、链接与证据约束、参考技能冲突时的优先级、输出前自检 | `summarize.mjs` 读取其 `SKILL.md` 全文并放进两次 DSH 提示词（主清单和漏洞段）。它不负责采集，也不调用工具；DSH 在 headless 模式下按这些规则整理材料，不联网、不抓正文、不运行脚本 |
 
 技能同步由 `scripts/update-skills.mjs` 完成：它按 `skills.lock.json` 记录的上游仓库、分支和包含文件范围拉取公开内容，更新三个上游技能副本与 lock 文件，只使用 Node 内置模块和 `git`；默认同步失败只发出警告并保留仓库里已提交的固定版本，只有设置 `STRICT_SKILL_SYNC=1` 才会让失败变成非零退出。工作流的第 6 步会在采集前执行同步，第 15 步把更新后的技能和 lock 一起提交。
 
@@ -162,15 +161,17 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | --- | --- | --- |
 | RSS/Atom 订阅源 | `config/sources.json` 中的 35 个源：英文 18 个、中文 6 个、日文 6 个、韩文 5 个 | 英文包括 OpenAI News、Google DeepMind Blog、Hugging Face Blog、Simon Willison's Weblog、MIT Technology Review AI、The Verge AI、Ars Technica AI、TechCrunch AI、Import AI、LessWrong、AI Alignment Forum、DEV Community AI、Microsoft Research Blog、NVIDIA Blog、Apple Machine Learning Research、Berkeley AI Research (BAIR)、AWS Machine Learning Blog、Databricks Blog；中文包括量子位、V2EX、少数派、爱范儿、雷峰网、钛媒体；日文包括 Zenn AI トピック、はてなブックマーク IT、Publickey、ITmedia AI+、AINOW、Qiita AI；韩文包括 GeekNews、Byline Network、Kakao Tech、NAVER D2、ZDNet Korea。完整定义以配置文件为准 |
 | 社区、Newsletter 子源 | `news-aggregator-skill` 的 7 个源 | Hacker News、Dev.to、Lobsters、AI Newsletters、AIHOT、Import AI、Latent Space AINews |
-| 论文 | `dailypaper-skills`、Hugging Face Daily Papers、arXiv | 取近 3 天候选；目标 25 篇、至少 20 篇；论文不足 20 篇时采集直接报错，不生成报告，避免硬凑。主清单中论文条目不少于 `min(20, P)` |
-| GitHub 项目 | GitHub Trending、GitHub Search API | Trending 由 `dailypaper-skills` 抓取；失败或为空时回退 GitHub Search（`topic:ai`、近 7 天、按 star 排序）。最终汇总成一个 GitHub 合集条目（目标 Top 20，按实际项目数 G 标记标题），并尽力抓取各仓库 README 摘要补充材料 |
+| 论文 | `dailypaper-skills`、Hugging Face Daily Papers、arXiv | 取近 3 天候选；目标 40 篇、至少 30 篇；论文不足 30 篇时采集直接报错，不生成报告，避免硬凑。主清单中论文条目不少于 `min(40, P)`（`P` 为候选池篇数） |
+| GitHub 项目 | GitHub Trending、GitHub Search API | Trending 由 `dailypaper-skills` 抓取；失败或为空时回退 GitHub Search（`topic:ai`、近 7 天、按 star 排序）。最终汇总成一个 GitHub 合集条目（目标 Top 20，按实际项目数 G 标记标题），并尽力抓取各仓库 README 摘要补充材料，单仓库最多 4200 字符；提示词中每个仓库说明最多 2200 字符 |
 | 漏洞情报 | CISA KEV、NVD API 2.0、GitHub Global Security Advisories（GHSA） | 统计窗口默认为 `REPORT_DATE` 前 7 天（`VULN_LOOKBACK_DAYS` 可设 1–60 天）；目标 50 条，KEV/在野利用优先于 CVSS，其余要求 CVSS ≥ 7（或无分数时 HIGH/CRITICAL）且有产品/版本信息、至少一个公告或补丁链接；不降低门槛凑数。AI 相关漏洞最多 30 条，非 AI 合格候选足够时至少保留 20 条非 AI 席位 |
 
 采集结果：
 
 - `raw/<YYYY-MM-DD>/raw.json`：主清单的结构化材料与 `meta`（报告日期、目标条数、来源状态、各来源条数、去重统计、候选不足说明等）；`raw/<YYYY-MM-DD>/raw.md`：同样的材料写给人和模型看的版本。`raw/` 整体不提交。
 - `raw/<YYYY-MM-DD>/vulns.json` 与 `vulns.md`：漏洞候选、风险排序、来源覆盖与缺口说明。
-- 每个来源的失败会记录在 `meta.sources` 里（状态为 `ok`、`fallback` 或 `error`，附可读错误），不会用编造内容补空缺；论文候选不足 20 篇或没有任何合格漏洞时会报错，不会静默生成缺项报告。
+- RSS 和社区候选（frontier 池）在进入配额与排序前做 AI 相关性过滤，只看条目标题，不再用摘要或 URL 单独放行。普通来源只有标题命中强 AI 信号词才保留，例如 `AI`、`LLM`、`GPT`、`OpenAI`、`Anthropic`、`Claude`、`Gemini`、`DeepSeek`、`Qwen`、`Llama`、`Mistral`、`agentic`、`multi-agent`、`MCP`、`RAG`、`transformer`、`diffusion models`、神经网络、机器学习、深度学习、多模态、推理模型、大模型、生成式 AI、具身智能、人工知能、大規模言語モデル、생성형 AI、인공지능、멀티모달 等；`agent`/`agents`、`open source`、`benchmark`、`prompt`、`inference`、`robotics`、`reasoning`、`neural`、`diffusion`、`sota` 等弱词单独出现不触发，单独的“机器人/ロボット/로봇”也不触发（保留“机器人大脑/人形机器人/具身智能/휴머노이드”等组合）。社会新闻、事故、边境死亡等非 AI 内容即使来自订阅源或被热度排序选中也会被剔除。纯 AI 来源按 `config/sources.json` 中的 `aiExempt: true` 白名单免检，目前有 13 个 RSS/Atom 源（OpenAI News、Google DeepMind Blog、Hugging Face Blog、Import AI、AI Alignment Forum、DEV Community AI、量子位、Zenn AI トピック、Apple Machine Learning Research、Berkeley AI Research (BAIR)、ITmedia AI+、AINOW、Qiita AI）和 3 个社区/Newsletter 子源（AI Newsletters、Import AI、Latent Space AINews）；未豁免的 AWS Machine Learning Blog、Microsoft Research Blog、Databricks Blog、LessWrong、MIT Technology Review AI、NAVER D2、ZDNet Korea 等仍只看标题。论文来自 AI 论文源，GitHub 使用 AI 主题检索与筛选，不经过这道关键词过滤。被过滤的数量写入 `raw.json` 的 `meta.aiFiltered`（分 `rss`、`cclank`、`frontier` 和合计 `total`）；历史去重和同轮去重仍在限额前执行。
+- 每个来源的失败会记录在 `meta.sources` 里（状态为 `ok`、`fallback` 或 `error`，附可读错误），不会用编造内容补空缺；论文候选不足 30 篇或没有任何合格漏洞时会报错，不会静默生成缺项报告。
+- 摘要裁剪上限：主清单新闻/社区材料摘要最多 3600 字符，论文摘要最多 2000 字符，GitHub 整组合集说明最多 1200 字符、每个仓库说明最多 2200 字符，漏洞公告最多 2600 字符（定义在 `scripts/summarize.mjs` 顶部）。抓取阶段保留的全文优先供采集和回退使用，进入 DSH 提示词前统一按这些上限裁剪，避免两次生成的提示词过长。
 - 生成阶段写出的调试文件也留在 `raw/<date>/`：`prompt-main.md`、`prompt-vulns.md`、`model-output-main.md`、`model-output-vulns.md`、`dsh-stderr-main.log`、`dsh-stderr-vulns.log`。
 
 ## 去重与状态
@@ -198,15 +199,15 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | --- | --- |
 | `.github/workflows/daily.yml` | 每天的定时与手动发布流程：日期计算、离线测试、采集、DSH 生成、校验、更新索引、记录状态、提交推送和失败诊断 |
 | `README.md` | README 顶部是自动生成的日报索引；更新索引时不要删除索引上下方的起止注释标记（脚本靠它们定位索引区间，README 中只能各出现一次） |
-| `reports/YYYY-MM/YYYY_MM_DD.md` | 已发布的日报，按年月分目录；每个日期一篇。当前尚无已发布的日报，因此索引显示“暂无日报” |
+| `reports/YYYY-MM/YYYY_MM_DD.md` | 已发布的日报，按年月分目录；每个日期一篇。旧版根目录 `2026_12_30.md` 和 2026 年 12 月的旧日报已移除，不再沿用；当前 `reports/` 下还没有日报，因此索引显示“暂无日报”。新版报告由下一次成功运行生成，工作流会自动把新报告路径加入索引和同一个提交 |
 | `config/sources.json` | 35 个 RSS/Atom 源、7 个 cclank 子源、采集数量上限和超时等配置 |
 | `config/dailypaper.json` | `dailypaper-skills` 的论文关键词、领域加分和筛选配置 |
 | `scripts/collect.mjs` | 主清单采集：调用 `news-aggregator-skill`、`dailypaper-skills`，失败时回退到原生接口/RSS，汇总论文、GitHub 与社区候选并写入 `raw/` |
 | `scripts/collect-vulns.mjs` | 漏洞采集：CISA KEV、NVD API 2.0、GHSA，质量门槛、排序与 50 条限额，只读取漏洞状态 |
 | `scripts/dedupe.mjs` | 主清单的规范化、指纹、旧闻过滤和状态读写 |
 | `scripts/vuln-dedupe.mjs` | 漏洞指纹、别名合并、旧闻过滤和漏洞状态读写 |
-| `scripts/summarize.mjs` | 读取采集材料和 `ai-news-daily`、`sepia` 规则，分两次调用 DSH headless，拼接并写入日报 |
-| `scripts/validate.mjs` | 对报告做确定性校验：结构、编号、数量、字段、链接来源、GitHub 合集、论文下限等 |
+| `scripts/summarize.mjs` | 读取采集材料和 `ai-news-daily`、`sepia` 规则，按摘要上限裁剪材料，分两次调用 DSH headless（主清单 + 漏洞），拼接并写入日报 |
+| `scripts/validate.mjs` | 对报告做确定性校验：结构、编号、数量、字段、链接来源、GitHub 合集、论文下限 `min(40, P)`、正文与 GitHub 子项防呆下限、漏洞 `是什么` ≥20 汉字等 |
 | `scripts/commit-state.mjs` | 校验通过后写入 `state/seen.json` 和 `state/vuln-seen.json` |
 | `scripts/update-readme-index.mjs` | 扫描 `reports/YYYY-MM/YYYY_MM_DD.md`，生成 README 顶部标记之间的索引；支持 `--readme`、`--reports-root` 或环境变量 `README_PATH`、`REPORTS_ROOT` |
 | `scripts/update-skills.mjs` | 按 `skills.lock.json` 同步三个第三方技能的最新版本，只使用 Node 内置模块和 `git` |
@@ -214,7 +215,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | `.dsh/skills/` | 四个技能的隔离副本：`ai-news-daily`（项目自有）、`news-aggregator-skill`、`dailypaper-skills`、`sepia`（后三个由同步脚本更新） |
 | `state/seen.json` | 主清单已见指纹与首次收录日期 |
 | `state/vuln-seen.json` | 漏洞已见指纹与首次收录日期 |
-| `tests/` | 离线测试：采集解析与编排、回退、去重、状态提交、报告校验、生成提示词、技能同步、README 索引等；不调用模型或外部 API |
+| `tests/` | 13 个测试文件、150 项离线测试：采集解析与编排、AI 相关性过滤、回退、去重、状态提交、报告校验（含深度防呆和论文 40/30 下限）、生成提示词与摘要裁剪、技能同步、README 索引等；不调用模型或外部 API |
 | `raw/` | 运行时的采集材料、提示词和原始输出，被 `.gitignore` 忽略，不进入仓库；失败时作为诊断 artifact 上传 |
 | `package.json`、`package-lock.json` | Node 24 依赖与脚本入口：`collect`、`collect:vulns`、`summarize`、`validate`、`commit-state`、`test`、`sync-skills` |
 
@@ -234,8 +235,12 @@ node scripts/update-readme-index.mjs
 
 ## 验证状态
 
-以下是本次改版在本地实际做过的验证；GitHub Actions 上的完整新版流程尚未实际运行，不能把本地测试当成 CI 已通过。
+上一版（2026-12-30 契约）的 GitHub Actions 流程已经在仓库中实际运行，并发布过 2026 年 12 月 31 日的日报（该报告及根目录旧报告已随本次目录与结构升级移除）。本版深度升级已实现，待 GitHub Actions 验证；本版尚未在 GitHub Actions 上端到端运行，不能视为 CI 已通过。
 
-- 2026-12-30 在仓库根目录运行 `npm test`：137 项测试全部通过（0 失败、0 跳过），模型和外部采集接口都没有被调用。
-- 本文件写入后运行 `node scripts/update-readme-index.mjs` 更新顶部索引；当前 `reports/` 中还没有日报，索引内容为“暂无日报”；连续运行两次不改动 README，说明索引更新是幂等的。
-- 尚未验证的部分：新版的 `collect`、`collect:vulns`、`summarize` 和 `.github/workflows/daily.yml` 在 GitHub Actions 上的真实端到端运行（包括 Secret、Python 依赖、DSH 调用、校验和提交推送）。这些需要在首次提交后用一次真实运行观察确认。
+以下为本版在本地实际做过的验证：
+
+- 2026-12-31 在仓库根目录运行 `npm test`：150 项测试全部通过（0 失败、0 跳过，13 个测试文件），不调用模型和外部采集接口。覆盖采集编排与 AI 相关性过滤、解析与回退、去重与状态、漏洞采集与去重、报告校验与提示词、技能同步、README 索引等；运行 `npm test` 可查看逐项结果。
+- 在本地用临时去重状态实跑过一次 `npm run collect`（未调用 DSH，未改真实 state）：主清单 100 条，构成为 frontier 59 条、论文 40 篇、GitHub Top 20（计 1 条）；Import AI 与 Latent Space AINews 经回退路径进入最终 frontier。
+- 运行 `node scripts/update-readme-index.mjs`：当前 `reports/` 下还没有日报，索引内容为“暂无日报”；再次运行时脚本报告索引已是最新，README 内容哈希不变。
+- 本版工作流 YAML 已通过严格解析检查：cron 为 `0 22 * * *`，共 17 个步骤，任务超时 150 分钟。
+- 尚未验证的部分：新版 `collect`、`collect:vulns`、`summarize`、`validate` 和 `.github/workflows/daily.yml` 在 GitHub Actions 上的首次端到端运行，包括真实 Secret、Python 依赖、DSH 调用、模型输出质量、校验、去重状态提交与推送。这需要首次提交后通过一次真实运行确认。

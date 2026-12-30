@@ -124,7 +124,7 @@ async function runMainScenario(t) {
   }
 
   const paperRows = [];
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < 46; i += 1) {
     const id = `2412.${String(10000 + i)}`;
     paperRows.push({
       id,
@@ -243,7 +243,19 @@ async function runMainScenario(t) {
     }
     if (textUrl.startsWith('https://raw.githubusercontent.com/')) {
       if (textUrl.includes('org/ai-trend-2/')) throw new Error('README unavailable');
-      const fullName = textUrl.replace('https://raw.githubusercontent.com/', '').replace('/HEAD/README.md', '');
+      const match = textUrl.match(/^https:\/\/raw\.githubusercontent\.com\/(.+)\/HEAD\/(.+)$/);
+      const fullName = match ? match[1] : '';
+      const fileName = match ? match[2] : '';
+      if (fullName === 'org/ai-no-keywords' && fileName === 'README.md') {
+        return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+      }
+      if (fullName === 'org/ai-trend-9') {
+        const longReadme = `# ${fullName}\n\n![badge](https://img.example/badge.svg)\n\n${`This README for ${fullName} explains the AI system architecture and usage in detail. `.repeat(70)}\n\nEND-OF-LONG-README`;
+        return new Response(longReadme, {
+          status: 200,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
       return new Response(`# ${fullName}\n\n![badge](https://img.example/badge.svg)\n\nThis README for ${fullName} explains the AI system architecture and usage in detail.\n`, {
         status: 200,
         headers: { 'content-type': 'text/plain; charset=utf-8' },
@@ -269,7 +281,7 @@ async function runMainScenario(t) {
   return { report, root, calls, fetchCalls, config, firstFeed, seen, hnItems, paperRows, trendingRows };
 }
 
-test('runCollect orchestrates real config with fake skills: 100 total, 25 papers, 20 GitHub items', async (t) => {
+test('runCollect orchestrates real config with fake skills: 100 total, 40 papers, 20 GitHub items', async (t) => {
   const { report, root, calls, fetchCalls, config, firstFeed, seen, hnItems } = await runMainScenario(t);
 
   // raw.json / raw.md are written and identical to the returned report.
@@ -282,10 +294,12 @@ test('runCollect orchestrates real config with fake skills: 100 total, 25 papers
   assert.equal(report.schemaVersion, 2);
   assert.equal(report.meta.reportDate, REPORT_DATE);
   assert.equal(report.meta.targetN, 100);
-  assert.deepEqual(report.meta.counts, { frontier: 74, githubTop20: 1, githubItems: 20, papers: 25, total: 100 });
+  assert.deepEqual(report.meta.target, { total: 100, papers: 40, minPapers: 30 });
+  assert.deepEqual(report.meta.counts, { frontier: 59, githubTop20: 1, githubItems: 20, papers: 40, total: 100 });
+  assert.equal(report.meta.aiFiltered.total, 0);
   assert.equal(report.meta.shortfall, null);
-  assert.equal(report.frontier.length, 74);
-  assert.equal(report.papers.length, 25);
+  assert.equal(report.frontier.length, 59);
+  assert.equal(report.papers.length, 40);
   assert.equal(report.githubTop20.length, 1);
 
   // Source statuses cover all cclank sources plus RSS, papers and GitHub.
@@ -352,8 +366,8 @@ test('runCollect orchestrates real config with fake skills: 100 total, 25 papers
   // hn smart-fill item was not selected even though fixture included it; HN cap holds (10 kept from 10 normal).
   assert.equal(hnItems.filter((item) => !item.smart_fill).length, 10);
 
-  // Papers: priority by upvotes/score, seen + duplicate removed, only final 25 output.
-  assert.equal(report.papers.length, 25);
+  // Papers: priority by upvotes/score, seen + duplicate removed, only final 40 output.
+  assert.equal(report.papers.length, 40);
   assert.ok(!report.papers.some((paper) => paper.url.includes('2412.10005')), 'seen paper hidden');
   assert.equal(report.papers.filter((paper) => paper.title === 'Paper 0 on AI Reasoning').length, 1);
   assert.ok(report.papers.find((paper) => paper.title === 'Paper 0 on AI Reasoning').upvotes === 50);
@@ -395,6 +409,11 @@ test('runCollect orchestrates real config with fake skills: 100 total, 25 papers
     } else if (item.basis === 'trending-daily') {
       assert.match(item.summary, /README for org\/ai-trend-/);
       assert.ok(!item.summary.includes('![badge]'));
+      if (item.fullName === 'org/ai-trend-9') {
+        assert.ok(item.summary.length >= 4000, `long README summary length: ${item.summary.length}`);
+        assert.ok(item.summary.endsWith('…'));
+        assert.ok(!item.summary.includes('END-OF-LONG-README'));
+      }
     } else {
       assert.match(item.summary, /README for search-org\/unseen-ai-/);
     }
@@ -613,6 +632,8 @@ test('failed sources degrade independently: cclank fallback, HN smart-fill filte
   assert.equal(sources['main-feeds'].count, 2);
   assert.equal(sources.papers.status, 'ok');
   assert.equal(sources.github.status, 'error');
+  assert.equal(report.meta.aiFiltered.rss, 1);
+  assert.equal(report.meta.aiFiltered.total, 1);
   const rssItem = report.frontier.find((item) => item.url === 'https://rss.example.com/1');
   if (rssItem) {
     assert.equal(rssItem.sourceId, 'test-en-feed');

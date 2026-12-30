@@ -76,11 +76,12 @@ const DEFAULT_LIMITS = {
   githubTop: 20,
   githubSearchDays: 7,
   githubSearchPerPage: 50,
-  githubReadmeMaxChars: 1200,
+  githubReadmeMaxChars: 4200,
+  githubReadmeMaxBytes: 2 * 1024 * 1024,
   githubTimeoutMs: 45000,
   targetTotal: 100,
-  targetPapers: 25,
-  minPapers: 20,
+  targetPapers: 40,
+  minPapers: 30,
   frontierPerFeed: 4,
   frontierCclankCap: 12,
   frontierHnCap: 10,
@@ -388,18 +389,57 @@ function langKey(lang) {
 
 const LANG_PRIORITY = ['en', 'zh', 'ja', 'ko'];
 
+// Strong AI/ML signals only. Standalone weak terms (agent/agents, open source,
+// benchmark, prompt, inference, robotics, reasoning, neural, diffusion, sota)
+// are deliberately absent so general tech/business titles do not pass.
 const AI_PATTERNS = [
-  /\b(?:ai|a\.i\.|agi|artificial intelligence|llm|llms|gpt|chatgpt|openai|anthropic|claude|gemini|copilot|cursor|deepseek|qwen|llama|mistral|agent|agents|agentic|rag|transformer|transformers|diffusion|machine learning|deep learning|neural|inference|fine-tun\w*|embedding|vector database|mcp|prompt|prompts|hugging face|gradio|vllm|ollama|openrouter|multimodal|reasoning|sota|benchmark|robotics?)\b/i,
-  /人工智能|大模型|大語言模型|语言模型|智能体|生成式|机器学习|深度学习|神经网络|算力|具身智能|机器人|多模态|推理模型|开源模型|智能驾驶|ai芯片|世界模型/,
-  /人工知能|大規模言語モデル|言語モデル|エージェント|生成ai|機械学習|ディープラーニング|ニューラル|推論モデル|マルチモーダル|ロボット|ベンチマーク/,
-  /인공지능|에이전트|생성형|머신러닝|딥러닝|뉴럴|추론|멀티모달|챗봇|클로드|제미나이|챗gpt|언어\s*모델|오픈소스\s*모델|ai\s*반도체|로봇/,
+  /\b(?:ai|a\.i\.|agi|artificial intelligence|llms?|gpt(?:-\d+(?:\.\d+)?)?|chatgpt|openai|anthropic|claude|gemini|copilot|deepseek|qwen|llama|mistral|grok|agentic|multi-agent|hugging face|gradio|vllm|ollama|openrouter|mcp|machine learning|deep learning|reinforcement learning|neural networks?|computer vision|natural language processing|nlp|multimodal|vision[- ]language|fine-tun\w*|embedding models?|vector database|vector embeddings?|prompt engineering|prompt injection|reasoning models?|transformers?|diffusion models?|stable diffusion|foundation models?|world models?|chatbots?|text-to-(?:image|video|speech)|autonomous driving|self-driving|llama\.cpp)\b/i,
+  /\ba\.i\./i,
+  /\bRAG\b/,
+  /\b(?:BERT|ResNet|ImageNet|AlexNet|Midjourney|Sora)\b/,
+  /人工智能|大模型|大語言模型|大语言模型|语言模型|語言模型|智能体|智能體|生成式|机器学习|機器學習|深度学习|深度學習|神经网络|神經網絡|具身智能|多模态|多模態|推理模型|开源模型|開源模型|智能驾驶|智駕|世界模型|基础模型|基座模型|机器人大脑|人形机器人/,
+  /人工知能|大規模言語モデル|言語モデル|生成ai|機械学習|ディープラーニング|ニューラルネットワーク|推論モデル|マルチモーダル|基盤モデル|世界モデル|画像生成|動画生成|音声生成|エージェンティック|クロード|ジェミニ/,
+  /인공지능|생성형|머신러닝|딥러닝|뉴럴\s*네트워크|멀티모달|챗봇|클로드|제미나이|챗gpt|언어\s*모델|오픈소스\s*모델|ai\s*반도체|추론\s*모델|에이전틱|휴머노이드/,
 ];
 
-function isAiRelated(text) {
+export function isAiRelated(text) {
   const haystack = String(text || '');
-  if (AI_PATTERNS.some((pattern) => pattern.test(haystack))) return true;
-  const lower = haystack.toLowerCase();
-  return /(^|[^a-z])(ai|llm|gpt|claude|gemini|agent|agents)([^a-z]|$)/i.test(lower);
+  return AI_PATTERNS.some((pattern) => pattern.test(haystack));
+}
+
+function aiExemptSet(value) {
+  if (value instanceof Set) return value;
+  if (Array.isArray(value)) return new Set(value.map(String));
+  if (value && typeof value === 'object') return new Set(Object.keys(value).filter((key) => value[key]).map(String));
+  return new Set();
+}
+
+export function resolveAiExemptSources(config = {}) {
+  const ids = new Set();
+  for (const feed of asArray(config.feeds)) {
+    if (feed?.aiExempt === true && feed.id) ids.add(String(feed.id));
+  }
+  for (const spec of asArray(config.cclankSources)) {
+    if (spec?.aiExempt === true) {
+      if (spec.id) ids.add(String(spec.id));
+      if (spec.key) ids.add(String(spec.key));
+    }
+  }
+  return ids;
+}
+
+function isAiFrontierItem(item, options = {}) {
+  const exemptValue = options && typeof options === 'object' && 'aiExemptSources' in options
+    ? options.aiExemptSources
+    : options;
+  const exempt = aiExemptSet(exemptValue);
+  if (exempt.has(String(item?.sourceId || '')) || exempt.has(String(item?.sourceName || ''))) return true;
+  return isAiRelated(String(item?.title || ''));
+}
+
+function bumpAiFiltered(stats, key, count = 1) {
+  if (!stats) return;
+  stats[key] = (Number(stats[key]) || 0) + count;
 }
 
 function makeId(prefix, url, title = '') {
@@ -879,6 +919,10 @@ export function normalizeCclankItem(raw, sourceConfig = {}, options = {}) {
   if (!title || !/^https?:\/\//i.test(url)) return null;
   const summaryRaw = raw.summary ?? raw.description ?? raw.content ?? raw.text ?? raw.excerpt ?? '';
   const summary = cleanText(summaryRaw, 800);
+  if (spec?.aiExempt !== true && !isAiRelated(title)) {
+    bumpAiFiltered(options.stats, 'cclank');
+    return null;
+  }
   const rawTime = raw.time ?? raw.publishedAt ?? raw.published_at ?? raw.date ?? raw.created_at ?? null;
   const publishedAt = parseRelativeTime(rawTime, now);
   const timeMs = publishedAt ? new Date(publishedAt).getTime() : now.getTime();
@@ -944,7 +988,7 @@ function findRssFeed(raw, feeds) {
   return null;
 }
 
-function normalizeRssItem(raw, feeds, options = {}) {
+export function normalizeRssItem(raw, feeds, options = {}) {
   if (!raw || typeof raw !== 'object') return null;
   const now = options.now instanceof Date ? options.now : new Date();
   const reportDate = options.reportDate || reportDateIn(options.timezone || 'Asia/Shanghai', now);
@@ -953,13 +997,16 @@ function normalizeRssItem(raw, feeds, options = {}) {
   const url = String(raw.url || raw.link || '').trim();
   if (!title || !/^https?:\/\//i.test(url)) return null;
   const summary = cleanText(raw.summary ?? raw.description ?? raw.content ?? '', 800);
+  if (feed?.aiExempt !== true && !isAiRelated(title)) {
+    bumpAiFiltered(options.stats, 'rss');
+    return null;
+  }
   const publishedRaw = raw.time ?? raw.publishedAt ?? raw.pubDate ?? raw.date ?? null;
   const publishedAt = parseRelativeTime(publishedRaw, now);
   const timeMs = publishedAt ? new Date(publishedAt).getTime() : now.getTime();
   if (feed) {
     const lookback = Number(feed.lookbackDays) > 0 ? Number(feed.lookbackDays) : (options.limits?.feedLookbackDefault ?? 7);
     if (publishedAt && !withinLookback(publishedAt, lookback, reportDate)) return null;
-    if (feed.filter === 'ai' && !isAiRelated(`${title} ${summary} ${url}`)) return null;
     return {
       id: makeId(feed.id, url, title),
       sourceId: feed.id,
@@ -1128,6 +1175,10 @@ export function selectFrontierCandidates(items, options = {}) {
     const item = items[index];
     if (!item || typeof item !== 'object') continue;
     if (!item.title || !item.url || !/^https?:\/\//i.test(String(item.url))) continue;
+    if (!isAiFrontierItem(item, { aiExemptSources: options.aiExemptSources })) {
+      bumpAiFiltered(options.stats, 'frontier');
+      continue;
+    }
     const sourceKey = String(item.sourceId || item.sourceName || 'unknown');
     const lang = langKey(item.lang);
     queued.push({ item, index, lang, sourceKey, sourceName: String(item.sourceName || ''), quality: candidateQuality(item, nowMs) });
@@ -1385,7 +1436,11 @@ async function fetchHackerNewsFallback(ctx, spec) {
   const hits = asArray(data.hits)
     .map((hit) => {
       const title = cleanText(hit.title || hit.story_title || '', 240);
-      if (!title || !isAiRelated(title)) return null;
+      if (!title) return null;
+      if (!isAiRelated(title)) {
+        bumpAiFiltered(ctx.aiFiltered, 'cclank');
+        return null;
+      }
       const hnUrl = `https://news.ycombinator.com/item?id=${hit.objectID ?? hit.objectId ?? ''}`;
       return {
         source: 'Hacker News',
@@ -1402,9 +1457,14 @@ async function fetchHackerNewsFallback(ctx, spec) {
 
 async function fetchDevtoFallback(ctx, spec) {
   const data = JSON.parse(await fetchText('https://dev.to/api/articles?top=1&per_page=30', { timeoutMs: 20_000, attempts: 1, fetchImpl: ctx.fetchImpl }));
-  return asArray(data)
-    .filter((row) => row && row.title && row.url && (isAiRelated(`${row.title} ${row.description || ''} ${asArray(row.tag_list).join(' ')}`) || spec.keywords?.some((word) => `${row.title} ${row.description || ''}`.toLowerCase().includes(word.toLowerCase()))))
-    .map((row) => ({
+  const rows = [];
+  for (const row of asArray(data)) {
+    if (!row || !row.title || !row.url) continue;
+    if (!isAiRelated(row.title)) {
+      bumpAiFiltered(ctx.aiFiltered, 'cclank');
+      continue;
+    }
+    rows.push({
       source: 'Dev.to',
       title: row.title,
       url: row.url,
@@ -1412,15 +1472,21 @@ async function fetchDevtoFallback(ctx, spec) {
       heat: row.positive_reactions_count ?? row.public_reactions_count ?? 0,
       time: row.published_at || row.created_at || '',
       tags: row.tag_list || [],
-    }))
-    .slice(0, spec.fetchLimit);
+    });
+  }
+  return rows.slice(0, spec.fetchLimit);
 }
 
 async function fetchLobstersFallback(ctx, spec) {
   const data = JSON.parse(await fetchText('https://lobste.rs/hottest.json', { timeoutMs: 20_000, attempts: 1, fetchImpl: ctx.fetchImpl }));
-  return asArray(data)
-    .filter((row) => row && row.title && row.url && (isAiRelated(`${row.title} ${row.description || ''} ${asArray(row.tags).join(' ')}`) || spec.keywords?.some((word) => `${row.title} ${row.description || ''}`.toLowerCase().includes(word.toLowerCase()))))
-    .map((row) => ({
+  const rows = [];
+  for (const row of asArray(data)) {
+    if (!row || !row.title || !row.url) continue;
+    if (!isAiRelated(row.title)) {
+      bumpAiFiltered(ctx.aiFiltered, 'cclank');
+      continue;
+    }
+    rows.push({
       source: 'Lobsters',
       title: row.title,
       url: row.url,
@@ -1428,8 +1494,57 @@ async function fetchLobstersFallback(ctx, spec) {
       heat: row.score ?? row.points ?? 0,
       time: row.created_at || '',
       tags: row.tags || [],
-    }))
-    .slice(0, spec.fetchLimit);
+    });
+  }
+  return rows.slice(0, spec.fetchLimit);
+}
+
+/**
+ * The Latent Space RSS feed ships guid-like `urn:latent-space:post:<id>` URLs
+ * with an empty <link>. Resolve those ids to public post slugs through the
+ * site's search API; any unresolved/failed lookup leaves the row untouched.
+ */
+export async function resolveLatentspaceRows(rows, options = {}) {
+  const list = asArray(rows);
+  const needsResolution = (row) => /^urn:latent-space:post:/i.test(String(row?.url || ''));
+  if (!list.some(needsResolution)) return list;
+  try {
+    const data = JSON.parse(
+      await fetchText(options.url || 'https://www.latent.space/api/search?query=AINews&limit=50', {
+        timeoutMs: Math.max(1000, Number(options.timeoutMs) || 15_000),
+        attempts: 1,
+        headers: { ...ARTICLE_HEADERS, Accept: 'application/json,text/plain,*/*' },
+        fetchImpl: options.fetchImpl,
+      }),
+    );
+    const slugById = new Map();
+    for (const item of asArray(data?.items)) {
+      const id = String(item?.id || '').trim();
+      const slug = String(item?.slug || '').trim();
+      if (id && slug) slugById.set(id, slug);
+    }
+    return list.map((row) => {
+      if (!needsResolution(row)) return row;
+      const postId = String(row.url).replace(/^urn:latent-space:post:/i, '');
+      const slug = slugById.get(postId);
+      return slug ? { ...row, url: `https://www.latent.space/p/${slug}/` } : row;
+    });
+  } catch {
+    return list;
+  }
+}
+
+async function fetchImportAiDirectRows(ctx, spec) {
+  const xml = await fetchText('https://importai.substack.com/feed', {
+    timeoutMs: 20_000,
+    attempts: 1,
+    headers: { ...ARTICLE_HEADERS, Accept: 'application/rss+xml,application/xml,text/xml,*/*' },
+    fetchImpl: ctx.fetchImpl,
+  });
+  const limit = Math.max(1, Number(spec.fetchLimit) || 5);
+  return parseFeed(xml)
+    .filter((row) => row.title && /^https?:\/\//i.test(row.url || ''))
+    .slice(0, limit);
 }
 
 async function collectCclankSources(ctx) {
@@ -1495,9 +1610,39 @@ async function collectCclankSources(ctx) {
         status = 'error';
         error = stderrText ? stderrText.slice(-300) : 'empty output';
       } else {
-        for (const raw of outcome.rows) {
-          const item = normalizeCclankItem(raw, spec, { now: ctx.now });
+        const rows = spec.key === 'latentspace_ainews'
+          ? await resolveLatentspaceRows(outcome.rows, { fetchImpl: ctx.fetchImpl })
+          : outcome.rows;
+        for (const raw of rows) {
+          const item = normalizeCclankItem(raw, spec, { now: ctx.now, stats: ctx.aiFiltered });
           if (item) items.push(item);
+        }
+        if (items.length === 0) {
+          status = 'error';
+          error = 'AI 相关性过滤后无可用条目';
+        }
+      }
+      // Import AI is a weekly newsletter and its upstream helper only keeps
+      // posts from the last 7 days, so a normal publishing gap returns zero.
+      // Fall back to the latest entries from its public RSS feed.
+      if (spec.key === 'import_ai' && items.length === 0) {
+        try {
+          const directRows = await fetchImportAiDirectRows(ctx, spec);
+          const directItems = directRows
+            .map((raw) => normalizeCclankItem(raw, spec, { now: ctx.now, stats: ctx.aiFiltered }))
+            .filter(Boolean);
+          if (directItems.length > 0) {
+            items = directItems;
+            status = 'fallback';
+            error = '';
+          } else if (status === 'error' && !error) {
+            error = 'Import AI direct RSS fallback returned no usable rows';
+          }
+        } catch (directError) {
+          if (status === 'ok') status = 'error';
+          error = error
+            ? `${error}; Import AI direct RSS fallback failed: ${directError.message || directError}`
+            : `Import AI direct RSS fallback failed: ${directError.message || directError}`;
         }
       }
       if (status === 'error' && fallbackKeys.includes(spec.key)) {
@@ -1507,7 +1652,9 @@ async function collectCclankSources(ctx) {
             : spec.key === 'devto'
               ? await fetchDevtoFallback(ctx, spec)
               : await fetchLobstersFallback(ctx, spec);
-          const fallbackItems = fallbackRows.map((raw) => normalizeCclankItem(raw, spec, { now: ctx.now })).filter(Boolean);
+          const fallbackItems = fallbackRows
+            .map((raw) => normalizeCclankItem(raw, spec, { now: ctx.now, stats: ctx.aiFiltered }))
+            .filter(Boolean);
           if (fallbackItems.length > 0) {
             items = fallbackItems;
             status = 'fallback';
@@ -1540,7 +1687,7 @@ async function fetchRssFeeds(ctx, feeds) {
         const item = normalizeRssItem(
           { ...raw, source: feed.name, sourceId: feed.id },
           feeds,
-          { now: ctx.now, reportDate: ctx.reportDate, limits: ctx.limits },
+          { now: ctx.now, reportDate: ctx.reportDate, limits: ctx.limits, stats: ctx.aiFiltered },
         );
         if (item) items.push(item);
         if (items.length >= limit) break;
@@ -1551,8 +1698,9 @@ async function fetchRssFeeds(ctx, feeds) {
   const items = [];
   const errors = [];
   for (const result of settled) {
-    if (result.status === 'fulfilled') items.push(...result.value);
-    else errors.push(result.reason?.message || String(result.reason));
+    if (result.status === 'fulfilled') {
+      items.push(...result.value.filter((item) => isAiFrontierItem(item, { aiExemptSources: ctx.aiExemptSources })));
+    } else errors.push(result.reason?.message || String(result.reason));
   }
   return { items, errors };
 }
@@ -1592,7 +1740,12 @@ async function collectMainFeeds(ctx) {
     if (parsed == null) return false;
     const seenUrls = new Set(items.map((item) => item.url));
     for (const raw of extractRows(parsed)) {
-      const item = normalizeRssItem(raw, feeds, { now: ctx.now, reportDate: ctx.reportDate, limits: ctx.limits });
+      const item = normalizeRssItem(raw, feeds, {
+        now: ctx.now,
+        reportDate: ctx.reportDate,
+        limits: ctx.limits,
+        stats: ctx.aiFiltered,
+      });
       if (item && !seenUrls.has(item.url)) {
         seenUrls.add(item.url);
         items.push(item);
@@ -1629,7 +1782,7 @@ async function collectMainFeeds(ctx) {
     // not shrink the whole frontier.
     const returnedIds = new Set(items.map((item) => item.sourceId));
     const missingFeeds = feeds.filter((feed) => !returnedIds.has(feed.id));
-    if (missingFeeds.length > 0 && missingFeeds.length < feeds.length) {
+    if (missingFeeds.length > 0) {
       try {
         const supplement = await fetchRssFeeds(ctx, missingFeeds);
         if (supplement.items.length > 0) {
@@ -1656,9 +1809,14 @@ async function collectMainFeeds(ctx) {
       error = `${error}; fallback failed: ${fallbackError.message || fallbackError}`;
     }
   }
+  const finalItems = items.filter((item) => isAiFrontierItem(item, { aiExemptSources: ctx.aiExemptSources }));
+  if (finalItems.length === 0 && status === 'ok') {
+    status = 'error';
+    error = error || 'AI 相关性过滤后无可用 RSS 条目';
+  }
   return {
-    items,
-    status: makeSourceStatus('main-feeds', 'RSS 主源池 (OPML)', 'multi', status, items.length, { ...(error ? { error } : {}), ...(status === 'fallback' ? { fallback: true } : {}) }),
+    items: finalItems,
+    status: makeSourceStatus('main-feeds', 'RSS 主源池 (OPML)', 'multi', status, finalItems.length, { ...(error ? { error } : {}), ...(status === 'fallback' ? { fallback: true } : {}) }),
   };
 }
 
@@ -1773,8 +1931,8 @@ async function collectPapers(ctx) {
   let unseen = selectPaperCandidates(primaryNormalized, { seen: ctx.seenMap });
   let usedFallback = false;
   let fallbackError = '';
-  const minPapers = Math.max(1, Math.floor(Number(limits.minPapers) || 20));
-  const targetPapers = Math.max(minPapers, Math.floor(Number(limits.targetPapers) || 25));
+  const minPapers = Math.max(1, Math.floor(Number(limits.minPapers) || 30));
+  const targetPapers = Math.max(minPapers, Math.floor(Number(limits.targetPapers) || 40));
   if (unseen.length < minPapers) {
     usedFallback = true;
     const settled = await Promise.allSettled([fetchHfFallback(ctx), fetchArxivFallback(ctx)]);
@@ -1850,7 +2008,7 @@ function normalizeSearchRepo(raw) {
   };
 }
 
-function cleanReadmeExcerpt(text, maxChars = 1200) {
+export function cleanReadmeExcerpt(text, maxChars = 4200) {
   let value = String(text || '')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
@@ -1868,7 +2026,10 @@ function cleanReadmeExcerpt(text, maxChars = 1200) {
 async function fetchGithubReadmes(items, ctx) {
   const limits = ctx.limits;
   const concurrency = Math.min(8, Math.max(1, Math.floor(Number(limits.githubReadmeConcurrency) || 5)));
-  const maxChars = Math.max(200, Number(limits.githubReadmeMaxChars) || 1200);
+  const maxChars = Math.max(200, Number(limits.githubReadmeMaxChars) || 4200);
+  const maxBytes = Math.max(64 * 1024, Number(limits.githubReadmeMaxBytes) || 2 * 1024 * 1024);
+  const readmeNames = ['README.md', 'readme.md', 'README.MD', 'README.rst', 'README.txt', 'README'];
+  const readmeTimeoutMs = Math.max(1000, Number(limits.githubReadmeTimeoutMs) || 9000);
   let cursor = 0;
   const worker = async () => {
     for (;;) {
@@ -1876,19 +2037,27 @@ async function fetchGithubReadmes(items, ctx) {
       cursor += 1;
       if (index >= items.length) return;
       const item = items[index];
-      try {
-        const url = `https://raw.githubusercontent.com/${item.fullName}/HEAD/README.md`;
-        const text = await fetchText(url, {
-          timeoutMs: 9000,
-          attempts: 1,
-          headers: { ...ARTICLE_HEADERS, Accept: 'text/plain,*/*;q=0.8' },
-          maxBytes: 512 * 1024,
-          fetchImpl: ctx.fetchImpl,
-        });
-        const excerpt = cleanReadmeExcerpt(text, maxChars);
-        if (excerpt) item.summary = [item.description, excerpt].filter(Boolean).join(' ').trim();
-      } catch {
-        /* README is best-effort; keep description as summary */
+      for (const name of readmeNames) {
+        try {
+          const url = `https://raw.githubusercontent.com/${item.fullName}/HEAD/${name}`;
+          const text = await fetchText(url, {
+            timeoutMs: readmeTimeoutMs,
+            attempts: 1,
+            headers: { ...ARTICLE_HEADERS, Accept: 'text/plain,*/*;q=0.8' },
+            maxBytes,
+            fetchImpl: ctx.fetchImpl,
+          });
+          const excerpt = cleanReadmeExcerpt(text, maxChars);
+          if (excerpt) {
+            item.summary = [item.description, excerpt].filter(Boolean).join(' ').trim();
+            break;
+          }
+        } catch (error) {
+          // A missing conventional filename is common; any other failure
+          // (timeout, network, size) is not worth retrying for README variants.
+          if (error?.status === 404) continue;
+          break;
+        }
       }
       if (!String(item.summary || '').trim()) {
         item.summary = `${item.fullName} — GitHub AI 项目（README 暂不可读）`;
@@ -2081,6 +2250,8 @@ export async function runCollect(options = {}) {
     seenMap,
     editorialDeduper: createDeduper({ seen: seenMap }),
     githubDeduper: createDeduper({ seen: seenMap }),
+    aiFiltered: { rss: 0, cclank: 0, frontier: 0 },
+    aiExemptSources: resolveAiExemptSources(configValue),
   };
 
   const invoke = commandInvoker(ctx);
@@ -2112,7 +2283,7 @@ export async function runCollect(options = {}) {
 
   const githubSlot = githubResult.bundle ? 1 : 0;
   const targetTotal = Math.max(1, Math.floor(Number(limits.targetTotal) || 100));
-  const targetPapers = Math.max(1, Math.floor(Number(limits.targetPapers) || 25));
+  const targetPapers = Math.max(1, Math.floor(Number(limits.targetPapers) || 40));
   const paperCount = paperResult.papers.length;
   const frontierTarget = Math.max(0, targetTotal - paperCount - githubSlot);
   const frontierPool = [...cclankResult.items, ...rssResult.items];
@@ -2121,6 +2292,8 @@ export async function runCollect(options = {}) {
     limits,
     deduper: ctx.editorialDeduper,
     now,
+    stats: ctx.aiFiltered,
+    aiExemptSources: ctx.aiExemptSources,
   });
   await enrichFrontierContent(frontier, { limits, fetchImpl, logger, now });
 
@@ -2130,6 +2303,12 @@ export async function runCollect(options = {}) {
   const shortfall = targetN < targetTotal
     ? `候选容量不足：目标 ${targetTotal} 条，实际 ${targetN} 条（frontier ${frontier.length}、githubTop20 ${githubSlot}、papers ${paperCount}）；已按实际可用数量发布。`
     : null;
+  const aiFiltered = {
+    rss: ctx.aiFiltered.rss,
+    cclank: ctx.aiFiltered.cclank,
+    frontier: ctx.aiFiltered.frontier,
+    total: ctx.aiFiltered.rss + ctx.aiFiltered.cclank + ctx.aiFiltered.frontier,
+  };
   const sources = [
     ...cclankResult.statuses,
     rssResult.status,
@@ -2150,7 +2329,8 @@ export async function runCollect(options = {}) {
         papers: paperCount,
         total: targetN,
       },
-      target: { total: targetTotal, papers: targetPapers, minPapers: Math.floor(Number(limits.minPapers) || 20) },
+      target: { total: targetTotal, papers: targetPapers, minPapers: Math.floor(Number(limits.minPapers) || 30) },
+      aiFiltered,
       shortfall,
       sources,
       dedupe: {

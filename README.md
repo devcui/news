@@ -11,10 +11,10 @@
 
 除上面的 AI 日报外，仓库还有两条独立运行的日报线；它们各有自己的 workflow、采集代码、报告、审计记录和去重状态，不改变 AI 日报的规则、数据与公众号流程：
 
-- **科技每日简报**：每天北京时间 06:30 生成，采集科学、航天、材料、能源与工程领域的 RSS/Atom 与 arXiv，最多 50 条，按实际合格候选择优收录、不凑数；报告写入 `reports/tech/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Science and Technology Daily Brief](https://github.com/devcui/news/actions/workflows/tech-daily.yml)。
-- **医学每日简报**：每天北京时间 07:00 生成，只收配置内 25 本顶刊白名单的 PubMed / Europe PMC 论文，最多 50 条，按实际合格候选择优收录、不凑数；报告写入 `reports/medical/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Medical Daily Brief](https://github.com/devcui/news/actions/workflows/medical-daily.yml)。
+- **科技每日简报**：每天北京时间 06:30 生成，采集科学、航天、材料、能源与工程领域的 RSS/Atom 与 arXiv，最多 50 条（目标 25 条新闻 + 其余论文；一侧不足时由另一侧补齐），采集层送入的全部合格候选都会写成条目，不凑数；报告写入 `reports/tech/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Science and Technology Daily Brief](https://github.com/devcui/news/actions/workflows/tech-daily.yml)。
+- **医学每日简报**：每天北京时间 07:00 生成，先收配置内 37 本顶刊白名单的 PubMed / Europe PMC 论文（最多 40 篇），再用最多 10 条医疗科技新闻补足，最多 50 条，采集层送入的全部合格候选都会写成条目，不凑数；报告写入 `reports/medical/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Medical Daily Brief](https://github.com/devcui/news/actions/workflows/medical-daily.yml)。
 
-两条线均已用 `workflow_dispatch` 手动跑通 2026-12-31 的全流程并通过审计：科技线收录 28 条、拆成 3 篇文章，医学线收录 3 篇文献、拆成 1 篇文章，各生成 1 个公众号草稿。运行记录和科技线首次失败的修复见 [科技与医学日报说明](docs/tech-medical-pipelines.md#实际运行记录)。定时任务尚未自然触发验证；它们也不在上面的 AI 日报索引中（该索引只扫描 `reports/YYYY-MM/`）。
+两条线均已用 `workflow_dispatch` 手动跑通 2026-12-31 的全流程并通过审计：科技线收录 50 条（新闻 25 条、论文 25 篇）、拆成 5 篇文章；医学线收录 50 条（白名单论文 40 篇、医疗科技新闻 10 条）、拆成 4 篇文章；各生成 1 个公众号草稿。运行记录和科技线首次失败的修复见 [科技与医学日报说明](docs/tech-medical-pipelines.md#实际运行记录)。定时任务尚未自然触发验证；它们也不在上面的 AI 日报索引中（该索引只扫描 `reports/YYYY-MM/`）。
 
 ## 项目说明
 

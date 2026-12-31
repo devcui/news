@@ -84,10 +84,12 @@ export function validateSummary(summary, candidates, { limit = 50 } = {}) {
     }
     items.push(item);
   }
+  const missing = candidates.filter((candidate) => !seen.has(candidate.id)).map((candidate) => candidate.id);
+  if (missing.length) errors.push(`必须写完给定候选，缺少：${missing.join('、')}`);
   if (errors.length) {
     throw new Error(`总结格式校验未通过：\n- ${[...new Set(errors)].join('\n- ')}`);
   }
-  return { items };
+  return { items: candidates.map((candidate) => items.find((item) => item.id === candidate.id)) };
 }
 
 export function parseReportHeadings(report) {

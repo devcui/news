@@ -64,6 +64,12 @@ async function tempPipeline() {
 test('validateSummary accepts a valid item and rejects bad IDs, placeholders and links', () => {
   const accepted = validateSummary({ items: [validItem] }, [candidate]);
   assert.deepEqual(accepted.items, [validItem]);
+  assert.throws(() => validateSummary({ items: [] }, [candidate]), /必须写完给定候选/);
+  const second = { ...candidate, id: 'c2' };
+  assert.deepEqual(
+    validateSummary({ items: [{ ...validItem, id: 'c2' }, validItem] }, [candidate, second]).items.map((item) => item.id),
+    ['c1', 'c2'],
+  );
   assert.throws(() => validateSummary({ items: [{ ...validItem, id: 'c9' }] }, [candidate]), /不是给定候选/);
   assert.throws(() => validateSummary({ items: [{ ...validItem, summary: '信息不足，无法判断。' }] }, [candidate]), /占位/);
   assert.throws(() => validateSummary({ items: [{ ...validItem, why: '详见 https://example.com/extra 的说明。' }] }, [candidate]), /不得自带链接/);

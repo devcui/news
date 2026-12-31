@@ -1,7 +1,9 @@
 {
   "version": 1,
-  "maxAgeDays": 4,
+  "maxAgeDays": 14,
   "maxPapers": 50,
+  "newsMaxPerReport": 10,
+  "newsMaxAgeDays": 7,
   "journals": [
     {
       "id": "nejm",
@@ -327,6 +329,162 @@
       "tier": 2,
       "scope": "psychiatry",
       "rss": null
+    },
+    {
+      "id": "science",
+      "name": "Science",
+      "shortName": "Science",
+      "homepage": "https://www.science.org/journal/science",
+      "issn": "0036-8075",
+      "eissn": "1095-9203",
+      "nlmId": "0404511",
+      "pubmedTa": "Science",
+      "tier": 1,
+      "scope": "multidisciplinary science",
+      "rss": "https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=science"
+    },
+    {
+      "id": "nature",
+      "name": "Nature",
+      "shortName": "Nature",
+      "homepage": "https://www.nature.com/nature/",
+      "issn": "0028-0836",
+      "eissn": "1476-4687",
+      "nlmId": "0410462",
+      "pubmedTa": "Nature",
+      "tier": 1,
+      "scope": "multidisciplinary science",
+      "rss": "https://www.nature.com/nature.rss"
+    },
+    {
+      "id": "nature-biotechnology",
+      "name": "Nature Biotechnology",
+      "shortName": "Nat Biotechnol",
+      "homepage": "https://www.nature.com/nbt/",
+      "issn": "1087-0156",
+      "eissn": "1546-1696",
+      "nlmId": "9604648",
+      "pubmedTa": "Nat Biotechnol",
+      "tier": 1,
+      "scope": "biotechnology and translational biomedicine",
+      "rss": "https://www.nature.com/nbt.rss"
+    },
+    {
+      "id": "nature-reviews-drug-discovery",
+      "name": "Nature Reviews Drug Discovery",
+      "shortName": "Nat Rev Drug Discov",
+      "homepage": "https://www.nature.com/nrd/",
+      "issn": "1474-1776",
+      "eissn": "1474-1784",
+      "nlmId": "101124170",
+      "pubmedTa": "Nat Rev Drug Discov",
+      "tier": 1,
+      "scope": "drug discovery and development",
+      "rss": "https://www.nature.com/nrd.rss"
+    },
+    {
+      "id": "nature-reviews-clinical-oncology",
+      "name": "Nature Reviews Clinical Oncology",
+      "shortName": "Nat Rev Clin Oncol",
+      "homepage": "https://www.nature.com/nrclinonc/",
+      "issn": "1759-4758",
+      "eissn": "1759-4774",
+      "nlmId": "101500077",
+      "pubmedTa": "Nat Rev Clin Oncol",
+      "tier": 1,
+      "scope": "clinical oncology",
+      "rss": "https://www.nature.com/nrclinonc.rss"
+    },
+    {
+      "id": "nature-reviews-cancer",
+      "name": "Nature Reviews Cancer",
+      "shortName": "Nat Rev Cancer",
+      "homepage": "https://www.nature.com/nrc/",
+      "issn": "1474-175X",
+      "eissn": "1474-1768",
+      "nlmId": "101134120",
+      "pubmedTa": "Nat Rev Cancer",
+      "tier": 1,
+      "scope": "cancer biology and oncology",
+      "rss": "https://www.nature.com/nrc.rss"
+    },
+    {
+      "id": "nature-reviews-disease-primers",
+      "name": "Nature Reviews Disease Primers",
+      "shortName": "Nat Rev Dis Primers",
+      "homepage": "https://www.nature.com/nrdp/",
+      "issn": "2056-676X",
+      "eissn": "2056-676X",
+      "nlmId": "101703105",
+      "pubmedTa": "Nat Rev Dis Primers",
+      "tier": 1,
+      "scope": "disease mechanisms, diagnosis and treatment",
+      "rss": "https://www.nature.com/nrdp.rss"
+    },
+    {
+      "id": "lancet-respiratory-medicine",
+      "name": "The Lancet Respiratory Medicine",
+      "shortName": "Lancet Respir Med",
+      "homepage": "https://www.thelancet.com/journals/lanres/home",
+      "issn": "2213-2600",
+      "eissn": "2213-2619",
+      "nlmId": "101605119",
+      "pubmedTa": "Lancet Respir Med",
+      "tier": 1,
+      "scope": "respiratory medicine",
+      "rss": "https://www.thelancet.com/rssfeed/lanres_current.xml"
+    },
+    {
+      "id": "lancet-diabetes-endocrinology",
+      "name": "The Lancet Diabetes & Endocrinology",
+      "shortName": "Lancet Diabetes Endocrinol",
+      "homepage": "https://www.thelancet.com/journals/landia/home",
+      "issn": "2213-8587",
+      "eissn": "2213-8595",
+      "nlmId": "101615693",
+      "pubmedTa": "Lancet Diabetes Endocrinol",
+      "tier": 1,
+      "scope": "endocrinology and metabolism",
+      "rss": "https://www.thelancet.com/rssfeed/landia_current.xml"
+    },
+    {
+      "id": "cancer-discovery",
+      "name": "Cancer Discovery",
+      "shortName": "Cancer Discov",
+      "homepage": "https://aacrjournals.org/cancerdiscovery",
+      "issn": "2159-8274",
+      "eissn": "2159-8290",
+      "nlmId": "101635206",
+      "pubmedTa": "Cancer Discov",
+      "tier": 1,
+      "scope": "cancer research and early translation",
+      "rss": null
+    },
+    {
+      "id": "journal-clinical-oncology",
+      "name": "Journal of Clinical Oncology",
+      "shortName": "J Clin Oncol",
+      "homepage": "https://ascopubs.org/journal/jco",
+      "issn": "0732-183X",
+      "eissn": "1527-7755",
+      "nlmId": "8309333",
+      "pubmedTa": "J Clin Oncol",
+      "tier": 1,
+      "scope": "clinical oncology",
+      "rss": null
+    },
+    {
+      "id": "lancet-public-health",
+      "name": "The Lancet Public Health",
+      "shortName": "Lancet Public Health",
+      "homepage": "https://www.thelancet.com/journals/lanpub/home",
+      "issn": "2468-2667",
+      "eissn": "2468-2667",
+      "nlmId": "101635009",
+      "pubmedTa": "Lancet Public Health",
+      "tier": 1,
+      "scope": "public health",
+      "rss": "https://www.thelancet.com/rssfeed/lanpub_current.xml"
     }
   ],
   "europePmc": {
@@ -355,6 +513,14 @@
     "retryMaxWaitMs": 5000,
     "userAgent": "Mozilla/5.0 (compatible; news-medical-pipeline/1.0; +https://github.com/devcui/news)"
   },
+  "newsSources": [
+    { "id": "sciencedaily-health", "name": "ScienceDaily Health & Medicine", "url": "https://www.sciencedaily.com/rss/health_medicine.xml", "priority": 6, "enabled": true },
+    { "id": "medicalxpress", "name": "Medical Xpress", "url": "https://medicalxpress.com/rss-feed/", "priority": 7, "enabled": true },
+    { "id": "medtechdive", "name": "MedTech Dive", "url": "https://www.medtechdive.com/feeds/news/", "priority": 9, "enabled": true },
+    { "id": "stat", "name": "STAT", "url": "https://www.statnews.com/feed/", "priority": 8, "enabled": true },
+    { "id": "mit-tr-biotech", "name": "MIT Technology Review Biotechnology", "url": "https://www.technologyreview.com/topic/biotechnology/feed/", "priority": 9, "enabled": true },
+    { "id": "nature-biotechnology-news", "name": "Nature Biotechnology", "url": "https://www.nature.com/nbt.rss", "priority": 10, "enabled": true }
+  ],
   "quality": {
     "includeReviews": true
   }

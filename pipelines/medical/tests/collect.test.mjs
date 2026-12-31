@@ -439,11 +439,11 @@ function pipelineFixture() {
 // 配置与查询构造
 // ---------------------------------------------------------------------------
 
-test('配置包含 25 本白名单期刊、唯一标识与已核实的 ISSN/NLM', () => {
-  assert.equal(CONFIG.journals.length, 25);
-  assert.equal(new Set(CONFIG.journals.map((journal) => journal.id)).size, 25);
-  assert.equal(new Set(CONFIG.journals.map((journal) => journal.pubmedTa)).size, 25);
-  assert.equal(CONFIG.maxAgeDays, 4);
+test('配置包含 37 本白名单期刊、唯一标识与已核实的 ISSN/NLM', () => {
+  assert.equal(CONFIG.journals.length, 37);
+  assert.equal(new Set(CONFIG.journals.map((journal) => journal.id)).size, 37);
+  assert.equal(new Set(CONFIG.journals.map((journal) => journal.pubmedTa)).size, 37);
+  assert.equal(CONFIG.maxAgeDays, 14);
   assert.equal(CONFIG.maxPapers, 50);
   for (const journal of CONFIG.journals) {
     assert.ok(journal.name, `${journal.id} 缺少刊名`);
@@ -479,21 +479,21 @@ test('日期窗口：默认报告日前 4 天含当日，支持跨年与日期�
   assert.equal(formatDateInTimeZone(new Date('2026-12-31T16:30:00.000Z')), '2027-01-01');
 });
 
-test('Europe PMC 与 PubMed 查询按 25 刊白名单和边界窗口构造', () => {
-  const epmcQuery = buildEpmcQuery(CONFIG.journals, '2026-12-28', '2026-12-31');
+test('Europe PMC 与 PubMed 查询按 37 刊白名单和边界窗口构造', () => {
+  const epmcQuery = buildEpmcQuery(CONFIG.journals, '2026-12-18', '2026-12-31');
   assert.ok(epmcQuery.startsWith('(ISSN:0028-4793 OR ESSN:1533-4406 OR ISSN:0140-6736'));
   assert.ok(epmcQuery.includes('ESSN:1741-7015'));
-  assert.ok(epmcQuery.endsWith('AND FIRST_PDATE:[2026-12-28 TO 2026-12-31] AND SRC:MED'));
+  assert.ok(epmcQuery.endsWith('AND FIRST_PDATE:[2026-12-18 TO 2026-12-31] AND SRC:MED'));
   // 实测 Europe PMC 对逐刊嵌套括号会返回 0，且 ISSN 必须保留连字符。
   assert.ok(!epmcQuery.includes('((ISSN'));
   assert.ok(!epmcQuery.includes('ISSN:00284793'));
 
-  const pubmedTerm = buildPubmedTerm(CONFIG.journals, '2026-12-28', '2026-12-31');
-  assert.equal((pubmedTerm.match(/\[ta\]/g) || []).length, 25);
+  const pubmedTerm = buildPubmedTerm(CONFIG.journals, '2026-12-18', '2026-12-31');
+  assert.equal((pubmedTerm.match(/\[ta\]/g) || []).length, 37);
   assert.ok(pubmedTerm.includes('"N Engl J Med"[ta]'));
   assert.ok(pubmedTerm.includes('"Lancet"[ta]'));
   assert.ok(pubmedTerm.includes('"JAMA Cardiol"[ta]'));
-  assert.ok(pubmedTerm.endsWith('AND ("2026/12/28"[EDAT] : "2026/12/31"[EDAT])'));
+  assert.ok(pubmedTerm.endsWith('AND ("2026/12/18"[EDAT] : "2026/12/31"[EDAT])'));
   assert.equal(epmcQuery.includes('2380-8195'), false);
 });
 
@@ -513,14 +513,14 @@ test('实际请求参数：EPMC core + 第一个日期字段，PubMed EDAT + POS
   assert.equal(epmcUrl.searchParams.get('resultType'), 'core');
   assert.equal(epmcUrl.searchParams.get('format'), 'json');
   assert.equal(epmcUrl.searchParams.get('sort'), 'FIRST_PDATE_D desc');
-  assert.equal(epmcUrl.searchParams.get('query'), buildEpmcQuery(CONFIG.journals, '2026-12-28', '2026-12-31'));
+  assert.equal(epmcUrl.searchParams.get('query'), buildEpmcQuery(CONFIG.journals, '2026-12-18', '2026-12-31'));
   const esearchCall = captured.find((item) => item.url.includes('esearch.fcgi'));
   const searchUrl = new URL(esearchCall.url);
   assert.equal(searchUrl.searchParams.get('db'), 'pubmed');
   assert.equal(searchUrl.searchParams.get('retmode'), 'json');
   assert.equal(searchUrl.searchParams.get('tool'), 'news-medical-pipeline');
   assert.equal(searchUrl.searchParams.get('email'), null);
-  assert.equal(searchUrl.searchParams.get('term'), buildPubmedTerm(CONFIG.journals, '2026-12-28', '2026-12-31'));
+  assert.equal(searchUrl.searchParams.get('term'), buildPubmedTerm(CONFIG.journals, '2026-12-18', '2026-12-31'));
   assert.equal(captured.some((item) => item.url.includes('efetch')), false);
   assert.equal(mock.stats.epmcCalls, 1);
   assert.equal(mock.stats.esearchCalls, 1);
@@ -747,10 +747,10 @@ test('collectMedical 端到端：主抓、补漏、过滤、合并与兼容字�
   assert.deepEqual(Object.keys(result).sort(), ['candidates', 'counts', 'date', 'diagnostics', 'generatedAt']);
   assert.equal(result.date, '2026-12-31');
   assert.equal(result.generatedAt, '2026-12-31T04:00:00.000Z');
-  assert.deepEqual(result.counts, { news: 0, papers: 5 });
-  assert.equal(result.candidates.length, 5);
-  assert.deepEqual(result.candidates.map((candidate) => candidate.id), ['c1', 'c2', 'c3', 'c4', 'c5']);
-  assert.equal(new Set(result.candidates.map((candidate) => candidate.key)).size, 5);
+  assert.deepEqual(result.counts, { news: 0, papers: 6 });
+  assert.equal(result.candidates.length, 6);
+  assert.deepEqual(result.candidates.map((candidate) => candidate.id), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']);
+  assert.equal(new Set(result.candidates.map((candidate) => candidate.key)).size, 6);
   for (const candidate of result.candidates) {
     assert.equal(candidate.kind, 'paper');
     assert.ok(candidate.key.startsWith('paper:'));
@@ -770,7 +770,7 @@ test('collectMedical 端到端：主抓、补漏、过滤、合并与兼容字�
   }
 
   const keys = result.candidates.map((candidate) => candidate.key).sort();
-  assert.deepEqual(keys, ['paper:1001', 'paper:1002', 'paper:1010', 'paper:1014', 'paper:2001']);
+  assert.deepEqual(keys, ['paper:1001', 'paper:1002', 'paper:1007', 'paper:1010', 'paper:1014', 'paper:2001']);
   const byKey = Object.fromEntries(result.candidates.map((candidate) => [candidate.key, candidate]));
 
   const rct = byKey['paper:1001'];
@@ -823,7 +823,6 @@ test('collectMedical 端到端：主抓、补漏、过滤、合并与兼容字�
     'paper:1004',
     'paper:1005',
     'paper:1006',
-    'paper:1007',
     'paper:1008',
     'paper:1009',
     'paper:1011',
@@ -858,11 +857,11 @@ test('collectMedical 端到端：主抓、补漏、过滤、合并与兼容字�
   assert.equal(pubmed.requests, 2);
   assert.equal(pubmed.truncated, false);
   assert.equal(selection.unique, 17);
-  assert.equal(selection.eligible, 5);
-  assert.equal(selection.selected, 5);
+  assert.equal(selection.eligible, 6);
+  assert.equal(selection.selected, 6);
   assert.deepEqual(selection.sources, { epmcOnly: 12, pubmedOnly: 4, both: 1 });
   assert.deepEqual(selection.skipped, {
-    outOfWindow: 3,
+    outOfWindow: 2,
     excludedType: 4,
     reviewType: 0,
     nonPaperTitle: 3,

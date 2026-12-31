@@ -29,7 +29,12 @@ export function buildReport({ date, items, candidates }) {
     newsCount ? `新闻 ${newsCount} 条` : '',
     paperCount ? `论文 ${paperCount} 篇（白名单顶级期刊）` : '',
   ].filter(Boolean);
-  lines.push(`> 数据说明：本期共 ${details.join('，')}；来源为 Europe PMC 与 PubMed 的公开文献信息，仅保留白名单期刊中有摘要的研究，按研究质量择优呈现，不凑数。`);
+  const sourceNote = newsCount && paperCount
+    ? '论文来自 Europe PMC 与 PubMed 的白名单期刊，医疗科技新闻来自公开来源；按论文优先、新闻补位呈现，不凑数。'
+    : newsCount
+      ? '内容来自公开医疗科技新闻，按相关性、来源与时效呈现，不凑数。'
+      : '来源为 Europe PMC 与 PubMed 的公开文献信息，仅保留白名单期刊中有摘要的研究，按研究质量择优呈现，不凑数。';
+  lines.push(`> 数据说明：本期共 ${details.join('，')}；${sourceNote}`);
   lines.push('');
   lines.push('## 本期清单', '');
   if (selected.length === 0) lines.push('本期没有符合条件的新条目。', '');

@@ -16,7 +16,7 @@ import {
   writeJsonFile,
 } from './lib/common.mjs';
 import { callDsh } from './lib/dsh.mjs';
-import { collectMedical } from './scripts/collect.mjs';
+import { collectMedicalWithNews } from './scripts/medtech-news.mjs';
 import { summarizeMedical } from './summarize.mjs';
 import { auditAndFinalize } from './audit.mjs';
 import { verifyPublishedReport } from './validate.mjs';
@@ -43,7 +43,7 @@ export async function runMedical({
   now = new Date(),
   fetchImpl = globalThis.fetch,
   dsh = callDsh,
-  collectImpl = collectMedical,
+  collectImpl = collectMedicalWithNews,
   summarizeImpl = summarizeMedical,
   auditImpl = auditAndFinalize,
   logger = (line) => process.stdout.write(`${line}\n`),

@@ -2,8 +2,8 @@
   "version": 1,
   "maxAgeDays": 4,
   "newsLimit": 8,
-  "candidateLimit": 80,
-  "newsCandidateTarget": 40,
+  "candidateLimit": 50,
+  "newsCandidateTarget": 25,
   "arxiv": {
     "url": "https://export.arxiv.org/api/query",
     "query": "cat:cs.* OR cat:eess.* OR cat:cond-mat.* OR cat:physics.* OR cat:math.* OR cat:q-bio.*",

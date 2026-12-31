@@ -19,8 +19,9 @@
       "articleIndexes": [
         1
       ],
-      "status": "planned",
-      "draftMediaId": null
+      "status": "in_flight",
+      "draftMediaId": null,
+      "startedAt": "2026-12-31T04:19:18.244Z"
     }
   ]
 }

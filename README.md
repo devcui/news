@@ -14,7 +14,7 @@
 - **科技每日简报**：每天北京时间 06:30 生成，采集科学、航天、材料、能源与工程领域的 RSS/Atom 与 arXiv，最多 50 条，按实际合格候选择优收录、不凑数；报告写入 `reports/tech/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Science and Technology Daily Brief](https://github.com/devcui/news/actions/workflows/tech-daily.yml)。
 - **医学每日简报**：每天北京时间 07:00 生成，只收配置内 25 本顶刊白名单的 PubMed / Europe PMC 论文，最多 50 条，按实际合格候选择优收录、不凑数；报告写入 `reports/medical/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Medical Daily Brief](https://github.com/devcui/news/actions/workflows/medical-daily.yml)。
 
-两条线的触发方式、来源范围、审计与失败处理、公众号草稿规则见 [科技与医学日报说明](docs/tech-medical-pipelines.md)。它们尚待真实运行验证，也不在上面的 AI 日报索引中（该索引只扫描 `reports/YYYY-MM/`）。
+两条线均已用 `workflow_dispatch` 手动跑通 2026-12-31 的全流程并通过审计：科技线收录 28 条、拆成 3 篇文章，医学线收录 3 篇文献、拆成 1 篇文章，各生成 1 个公众号草稿。运行记录和科技线首次失败的修复见 [科技与医学日报说明](docs/tech-medical-pipelines.md#实际运行记录)。定时任务尚未自然触发验证；它们也不在上面的 AI 日报索引中（该索引只扫描 `reports/YYYY-MM/`）。
 
 ## 项目说明
 

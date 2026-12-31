@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "channel": "medical",
+  "date": "2026-12-31",
+  "complete": true,
+  "verdict": "pass",
+  "reportPath": "reports/medical/2026-12/2026_12_31.md",
+  "auditPath": "audits/medical/2026-12/2026_12_31.json",
+  "reportSha256": "5ac3cff75740544489b37971d3805103707c4e5c62be7538327b4e54af18cab2",
+  "itemIds": [
+    "c15",
+    "c16",
+    "c14"
+  ],
+  "auditedItemIds": [
+    "c15",
+    "c16",
+    "c14"
+  ],
+  "findings": [],
+  "policyVersion": 2,
+  "model": "deepseek-dsh-headless",
+  "auditMode": "model-full-report",
+  "repaired": false,
+  "rounds": 1,
+  "auditCalls": 1,
+  "checkedAt": "2026-12-31T04:18:12.238Z"
+}

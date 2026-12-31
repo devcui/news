@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "channel": "tech",
+  "date": "2026-12-31",
+  "reportSha256": "bba83861454c2b600a4ab52d33e2cc69fd958440c2c9b3673dc90eb23f65c284",
+  "articleCount": 3,
+  "articles": [
+    {
+      "index": 1,
+      "title": "科技每日简报｜2026-12-31（1/3）",
+      "htmlSha256": "ca81af942a6d6db35f91f9328efec9249aa3405ffc432979b305669a29bd9e11",
+      "htmlChars": 16960,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/tech/2026-12/2026_12_31.md"
+    },
+    {
+      "index": 2,
+      "title": "科技每日简报｜2026-12-31（2/3）",
+      "htmlSha256": "0d33e10eb29969940cead688c27b96328256fa257fc08b4ada127247e87297ab",
+      "htmlChars": 16922,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/tech/2026-12/2026_12_31.md"
+    },
+    {
+      "index": 3,
+      "title": "科技每日简报｜2026-12-31（3/3）",
+      "htmlSha256": "6a64df73a827b67a37969e6988ac9ec1dfc539ae55656b0408a47fd7d89b1006",
+      "htmlChars": 6085,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/tech/2026-12/2026_12_31.md"
+    }
+  ],
+  "batches": [
+    {
+      "index": 1,
+      "articleIndexes": [
+        1,
+        2,
+        3
+      ],
+      "status": "planned",
+      "draftMediaId": null
+    }
+  ]
+}

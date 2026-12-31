@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "channel": "tech",
+  "date": "2026-12-31",
+  "reportSha256": "8fea5cfc99dc2cbf63ed9f28d7f5c3895bb167f8d2666ecaf4c6e86903a9208a",
+  "articleCount": 5,
+  "articles": [
+    {
+      "index": 1,
+      "title": "科技每日简报｜2026-12-31（1/5）",
+      "htmlSha256": "8d949b3900c116f2fd40f9ad1a732a14e808632779e309e14fc464cbccb9f5e8",
+      "htmlChars": 17468,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/tech/2026-12/2026_12_31.md"
+    },
+    {
+      "index": 2,
+      "title": "科技每日简报｜2026-12-31（2/5）",
+      "htmlSha256": "9971d84e8785e681111369b7ec7475a353c4f0e51d209a106c2b9204a98a9da1",
+      "htmlChars": 17065,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/tech/2026-12/2026_12_31.md"
+    },
+    {
+      "index": 3,
+      "title": "科技每日简报｜2026-12-31（3/5）",
+      "htmlSha256": "1005d3fd2c171a25fb455e7af550613b206b59405c4e1de2beee05d63357784d",
+      "htmlChars": 16972,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/tech/2026-12/2026_12_31.md"
+    },
+    {
+      "index": 4,
+      "title": "科技每日简报｜2026-12-31（4/5）",
+      "htmlSha256": "c15997edd47f2ca386dba672e3d6882849e9792d8b021e1350ced8646dcb6d89",
+      "htmlChars": 17299,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/tech/2026-12/2026_12_31.md"
+    },
+    {
+      "index": 5,
+      "title": "科技每日简报｜2026-12-31（5/5）",
+      "htmlSha256": "df330ea85dc4af16536da882664cecb6227a9ce06712c1620bd0758ab8572151",
+      "htmlChars": 3094,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/tech/2026-12/2026_12_31.md"
+    }
+  ],
+  "batches": [
+    {
+      "index": 1,
+      "articleIndexes": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "status": "planned",
+      "draftMediaId": null
+    }
+  ]
+}

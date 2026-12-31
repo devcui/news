@@ -7,6 +7,15 @@
   - [2026_12_31](reports/2026-12/2026_12_31.md)
 <!-- REPORTS_INDEX_END -->
 
+## 科技与医学日报入口
+
+除上面的 AI 日报外，仓库还有两条独立运行的日报线；它们各有自己的 workflow、采集代码、报告、审计记录和去重状态，不改变 AI 日报的规则、数据与公众号流程：
+
+- **科技每日简报**：每天北京时间 06:30 生成，采集科学、航天、材料、能源与工程领域的 RSS/Atom 与 arXiv，最多 50 条，按实际合格候选择优收录、不凑数；报告写入 `reports/tech/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Science and Technology Daily Brief](https://github.com/devcui/news/actions/workflows/tech-daily.yml)。
+- **医学每日简报**：每天北京时间 07:00 生成，只收配置内 25 本顶刊白名单的 PubMed / Europe PMC 论文，最多 50 条，按实际合格候选择优收录、不凑数；报告写入 `reports/medical/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Medical Daily Brief](https://github.com/devcui/news/actions/workflows/medical-daily.yml)。
+
+两条线的触发方式、来源范围、审计与失败处理、公众号草稿规则见 [科技与医学日报说明](docs/tech-medical-pipelines.md)。它们尚待真实运行验证，也不在上面的 AI 日报索引中（该索引只扫描 `reports/YYYY-MM/`）。
+
 ## 项目说明
 
 这个仓库在 GitHub Actions 上每天自动生成一篇简体中文 AI 日报。它从固定的公开来源采集新闻、社区讨论、GitHub 项目和论文，也从公开漏洞公告里筛选未读过的漏洞情报。程序先对 RSS 和社区候选做 AI 相关性过滤（纯 AI 来源按白名单免检），再做历史已见与同轮重复两阶段去重，最后按 `config/weights.json` 的统一权重给前沿候选和论文打分排序：主清单目标 100 条，GitHub Top 20 合集存在时固定占 1 条，其余名额全部由前沿和论文竞争，论文不设固定配额、最低篇数和每源、每语言配额；采集层把选出的全部候选作为本次必须写入的 T 条（通常 T = 100，供应不足时 T 按实际数量减小并在 `raw.json` 记录缺口，不凑数、不报错），同时把后续候选保留为未写入去重状态的备用材料。随后由 DeepSeek Harness（DSH）按项目规则写满全部 T 条主清单和全部 M 条漏洞；报告先经过内容安全与凭据审计（审计会先捕获结构、数量、占位话等校验错误，自动整改并补位，再交给 AI 复审），最后由 `validate` 做最终结构校验。全部通过后，才更新 README 索引和去重状态，并由单独的发布任务把报告、README、去重状态和同步后的技能在同一个提交里推回仓库。提交成功后，只读的 `wechat` 任务再把这份已审计的报告排版并保存到微信公众号草稿箱，默认不自动发布。

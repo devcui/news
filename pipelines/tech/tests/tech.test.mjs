@@ -113,6 +113,32 @@ test('policy scan reports lexicon hints and hard findings', () => {
   assert.ok(credentialScan.credentials.length > 0);
 });
 
+test('audit prompt maps report positions to the exact candidate ids', async () => {
+  const root = await tempPipeline();
+  try {
+    const candidate2 = { ...candidate, id: 'c2', key: 'https://example.com/c2', url: 'https://example.com/c2' };
+    const item2 = { ...validItem, id: 'c2', title: '另一项固态电解质研究完成实验室验证' };
+    let promptSeen = '';
+    const result = await auditAndFinalize({
+      date: DATE,
+      summary: { items: [item2, validItem] },
+      candidates: [candidate, candidate2],
+      root,
+      env: { DEEPSEEK_API_KEY: 'test-key' },
+      dsh: async (prompt) => {
+        promptSeen = prompt;
+        return fakeAudit(prompt);
+      },
+      rawDir: path.join(root, 'raw', 'tech', DATE, 'audit'),
+      logger: () => {},
+    });
+    assert.match(promptSeen, /报告中第 1 到 2 条对应的候选 id 固定如下.*\["c2","c1"\]/);
+    assert.deepEqual(result.record.itemIds, ['c2', 'c1']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('auditAndFinalize writes only after a complete pass and verifies the published hash', async () => {
   const root = await tempPipeline();
   try {

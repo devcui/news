@@ -1,0 +1,31 @@
+name: Cleanup deleted technology draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      media_id:
+        description: WeChat draft media ID to delete
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  delete-draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Delete technology draft
+        env:
+          WECHAT_APP_ID: ${{ secrets.APPID }}
+          WECHAT_APP_SECRET: ${{ secrets.APPSECRET }}
+          WECHAT_PROXY_URL: https://aged-resonance-9dd8.devcui.workers.dev
+          MEDIA_ID: ${{ inputs.media_id }}
+        run: node scripts/wechat-delete-draft.mjs

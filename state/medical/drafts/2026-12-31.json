@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "channel": "medical",
+  "date": "2026-12-31",
+  "reportSha256": "5ac3cff75740544489b37971d3805103707c4e5c62be7538327b4e54af18cab2",
+  "articleCount": 1,
+  "articles": [
+    {
+      "index": 1,
+      "title": "医学每日简报｜2026-12-31",
+      "htmlSha256": "eaf91e4a8d6815737862fcb50db4c60f51ef473b0c595393e0418aa206083df0",
+      "htmlChars": 4908,
+      "contentSourceUrl": "https://github.com/devcui/news/blob/main/reports/medical/2026-12/2026_12_31.md"
+    }
+  ],
+  "batches": [
+    {
+      "index": 1,
+      "articleIndexes": [
+        1
+      ],
+      "status": "planned",
+      "draftMediaId": null
+    }
+  ]
+}

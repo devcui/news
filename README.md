@@ -99,6 +99,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 - 手动输入的 `date` 优先级最高；留空时依次参考环境变量 `REPORT_DATE`、仓库变量 `REPORT_DATE`、环境变量 `TARGET_DATE`、仓库变量 `TARGET_DATE`，都为空时取上海当天日期。
 - 工作流顶层权限为 `permissions: contents: read`；构建任务只有 `contents: read`，发布任务单独声明 `contents: write`，公众号任务只有 `contents: read`。发布任务只在构建成功、当天报告原本不存在时运行；公众号任务还要等发布任务成功后才运行。并发组为 `ai-daily-news`（`cancel-in-progress: false`），同一时间只运行一个发布流程。
 - 需要补发某个缺失日期时，可以在 `date` 里填该日期再运行。若该日期已经有报告，运行仍会直接跳过，不会重写，也不会重新保存草稿。手动触发没有单独的“跳过公众号”输入：只要当天报告原本不存在，且构建与发布成功，公众号任务也会执行（只保存到草稿箱，不自动发布）。
+- 只是把已有日报重发到草稿箱：在 Actions 左侧选择 `WeChat Resend Draft` → `Run workflow`，`report_path` 填 `reports/YYYY-MM/YYYY_MM_DD.md`，或在 `date` 填 `YYYY-MM-DD`（两者都留空表示上海当天）；只检出 main、安装依赖并执行 `node scripts/wechat-publish.mjs --draft-only --report ...`，不调用 DSH、不采集、不跑测试、不提交代码，也不会触发 `Daily AI News`。每次运行都会新建草稿，重复运行会多出重复草稿。
 - 已经发布过的报告不建议通过先删文件再重跑来重写：去重状态已经记录了当天入选的条目，重跑会被当作旧闻过滤，结果和原来不一致（见下文“去重与状态”）。
 
 ## Secret 与权限

@@ -1,15 +1,15 @@
-name: WeChat Draft Test
+name: WeChat Resend Draft
 
 on:
   workflow_dispatch:
     inputs:
       report_path:
-        description: 'Existing Markdown report path relative to the repository root; empty uses the date-based report path'
+        description: '要重发的日报路径，必须形如 reports/2026-12/2026_12_31.md；留空时用 date'
         required: false
         default: ''
         type: string
       date:
-        description: 'Report date in YYYY-MM-DD (Asia/Shanghai), used when report_path is empty; empty means today'
+        description: '日报日期 YYYY-MM-DD（北京时间）；report_path 留空时使用，两个都留空表示今天'
         required: false
         default: ''
         type: string
@@ -18,16 +18,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: wechat-publish-test
+  group: wechat-resend-draft
   cancel-in-progress: false
 
 jobs:
-  wechat:
-    name: Save an existing report to WeChat drafts (no report generation)
+  resend:
+    name: Save selected report to WeChat draft box (no AI, no publish)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Check out repository
+      - name: Check out main
         uses: actions/checkout@v4
         with:
           ref: main
@@ -37,8 +37,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
 
-      - name: Resolve existing report
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve report path
         id: report
         shell: bash
         env:
@@ -47,10 +51,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$INPUT_REPORT_PATH" ]; then
-            case "$INPUT_REPORT_PATH" in
-              /*|*..*) echo "report_path must be a repository-relative path without '..'" >&2; exit 1 ;;
-            esac
             REPORT_PATH="$INPUT_REPORT_PATH"
+            if ! [[ "$REPORT_PATH" =~ ^reports/[0-9]{4}-[0-9]{2}/[0-9]{4}_[0-9]{2}_[0-9]{2}\.md$ ]]; then
+              echo "report_path 必须形如 reports/YYYY-MM/YYYY_MM_DD.md" >&2
+              exit 1
+            fi
           else
             if [ -n "$INPUT_DATE" ]; then
               REPORT_DATE="$INPUT_DATE"
@@ -58,19 +63,23 @@ jobs:
               REPORT_DATE="$(TZ=Asia/Shanghai date +%F)"
             fi
             if ! [[ "$REPORT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-              echo "date must use YYYY-MM-DD" >&2
+              echo "date 必须使用 YYYY-MM-DD 格式" >&2
+              exit 1
+            fi
+            if [ "$(date -u -d "$REPORT_DATE" +%F 2>/dev/null || true)" != "$REPORT_DATE" ]; then
+              echo "date 不是有效日期: $REPORT_DATE" >&2
               exit 1
             fi
             REPORT_PATH="reports/${REPORT_DATE:0:7}/${REPORT_DATE//-/_}.md"
           fi
           if [ ! -f "$REPORT_PATH" ]; then
-            echo "Report not found: $REPORT_PATH" >&2
+            echo "找不到日报: $REPORT_PATH" >&2
             exit 1
           fi
           echo "report_path=$REPORT_PATH" >> "$GITHUB_OUTPUT"
-          echo "WeChat test uses existing report only: $REPORT_PATH"
+          echo "本次只重发已有日报到公众号草稿箱: $REPORT_PATH"
 
-      - name: Save existing report to WeChat draft box
+      - name: Save selected report to WeChat drafts
         env:
           REPORT_PATH: ${{ steps.report.outputs.report_path }}
           WECHAT_APP_ID: ${{ secrets.APPID }}

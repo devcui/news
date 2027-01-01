@@ -360,7 +360,13 @@ function trimBlankLines(lines) {
   return lines.slice(start, end);
 }
 
-function filteredDataNote({ date, kind, after, dropped }) {
+function filteredDataNote({ date, kind, after, dropped, plain = false }) {
+  if (plain) {
+    if (kind === 'main') {
+      return `> 数据说明：${date}；主清单经词库复核删除未通过条目，按实际通过条目录入，未凑数。`;
+    }
+    return `> 数据说明：${date}；本日漏洞情报经词库复核删除未通过条目，按实际通过条目录入。`;
+  }
   const droppedText = dropped > 0 ? `；词库复核后过滤 ${dropped} 条` : '';
   if (kind === 'main') return `> 数据说明：${date}；主清单按实际收录 ${after} 条${droppedText}，未凑数。`;
   return `> 数据说明：${date}；本日漏洞情报按实际发布 ${after} 条${droppedText}。`;
@@ -378,7 +384,13 @@ function entryHeadingUrlKey(line) {
  * the whole aggregate entry is dropped. Fixed headings are not altered; the
  * caller rescans the result and refuses publication if anything still hits.
  */
-export function filterReportAfterLexiconHits(reportText, entries, { date = '', raw = null, vulns = null } = {}) {
+export function filterReportAfterLexiconHits(reportText, entries, {
+  date = '',
+  raw = null,
+  vulns = null,
+  droppedTotals = null,
+  noteStyle = 'counts',
+} = {}) {
   const source = String(reportText ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const lines = source.split('\n');
   const titleIndex = lines.findIndex((line) => line.trim());
@@ -501,8 +513,11 @@ export function filterReportAfterLexiconHits(reportText, entries, { date = '', r
     vulnPreludeKept.push('没有合格且未读的漏洞候选。');
   }
 
-  const mainNote = filteredDataNote({ date: noteDate, kind: 'main', after: mainNumber, dropped: mainDropped });
-  const vulnNote = filteredDataNote({ date: noteDate, kind: 'vuln', after: vulnNumber, dropped: vulnDropped });
+  const droppedMainForNote = droppedTotals ? Math.max(0, Number(droppedTotals.mainDropped) || 0) : mainDropped;
+  const droppedVulnForNote = droppedTotals ? Math.max(0, Number(droppedTotals.vulnDropped) || 0) : vulnDropped;
+  const plain = noteStyle === 'plain';
+  const mainNote = filteredDataNote({ date: noteDate, kind: 'main', after: mainNumber, dropped: droppedMainForNote, plain });
+  const vulnNote = filteredDataNote({ date: noteDate, kind: 'vuln', after: vulnNumber, dropped: droppedVulnForNote, plain });
   const mainParts = [];
   if (mainPreludeKept.length) mainParts.push(mainPreludeKept.join('\n\n'));
   if (keptMain.length) mainParts.push(keptMain.join('\n\n'));
@@ -526,6 +541,89 @@ export function filterReportAfterLexiconHits(reportText, entries, { date = '', r
       notesRewritten: true,
     },
   };
+}
+
+/**
+ * Repeatedly delete hit entries and regenerate numbering until the rebuilt
+ * report has zero lexicon hits. Renumbering can create a fresh hit when the
+ * vocabulary itself contains a number (for example "64"): a clean entry moved
+ * to position 64 would otherwise be published as a hit. Each round strictly
+ * drops at least one block; if no progress is possible, stop and leave the
+ * remaining hit for the caller to reject.
+ */
+export function filterReportUntilClean(reportText, entries, {
+  date = '',
+  raw = null,
+  vulns = null,
+  maxRounds = 20,
+} = {}) {
+  let current = String(reportText ?? '');
+  let last = null;
+  let merged = null;
+  let totalMainDropped = 0;
+  let totalVulnDropped = 0;
+  for (let round = 1; round <= maxRounds; round += 1) {
+    last = filterReportAfterLexiconHits(current, entries, {
+      date,
+      raw,
+      vulns,
+      droppedTotals: { mainDropped: totalMainDropped, vulnDropped: totalVulnDropped },
+    });
+    const f = last.filtered;
+    totalMainDropped += f.mainDropped;
+    totalVulnDropped += f.vulnDropped;
+    if (!merged) {
+      merged = { ...f, rounds: 1 };
+    } else {
+      merged.mainDropped += f.mainDropped;
+      merged.vulnDropped += f.vulnDropped;
+      merged.mainAfter = f.mainAfter;
+      merged.vulnAfter = f.vulnAfter;
+      merged.githubBundleDropped = merged.githubBundleDropped || f.githubBundleDropped;
+      merged.strayLinesRemoved += f.strayLinesRemoved;
+      merged.notesRewritten = true;
+      merged.rounds = round;
+    }
+    const remaining = scanReportForLexicon(last.report, entries, { maxHitTerms: 1, maxHitLines: 1 });
+    if (remaining.uniqueTerms === 0) {
+      // Rebuild notes with cumulative totals; the final pass drops no blocks.
+      const finalized = filterReportAfterLexiconHits(last.report, entries, {
+        date,
+        raw,
+        vulns,
+        droppedTotals: { mainDropped: totalMainDropped, vulnDropped: totalVulnDropped },
+      });
+      let checked = finalized;
+      let finalScan = scanReportForLexicon(checked.report, entries, { maxHitTerms: 1, maxHitLines: 1 });
+      if (finalScan.uniqueTerms > 0) {
+        checked = filterReportAfterLexiconHits(checked.report, entries, {
+          date,
+          raw,
+          vulns,
+          droppedTotals: { mainDropped: totalMainDropped, vulnDropped: totalVulnDropped },
+          noteStyle: 'plain',
+        });
+        finalScan = scanReportForLexicon(checked.report, entries, { maxHitTerms: 1, maxHitLines: 1 });
+      }
+      merged.remainingHits = finalScan.uniqueTerms;
+      return { report: checked.report, filtered: merged };
+    }
+    merged.remainingHits = remaining.uniqueTerms;
+    if (last.report === current) {
+      const plain = filterReportAfterLexiconHits(last.report, entries, {
+        date,
+        raw,
+        vulns,
+        droppedTotals: { mainDropped: totalMainDropped, vulnDropped: totalVulnDropped },
+        noteStyle: 'plain',
+      });
+      const plainScan = scanReportForLexicon(plain.report, entries, { maxHitTerms: 1, maxHitLines: 1 });
+      merged.remainingHits = plainScan.uniqueTerms;
+      return { report: plain.report, filtered: merged };
+    }
+    current = last.report;
+  }
+  return { report: last.report, filtered: merged };
 }
 
 export function diffReportLedger(beforeReport, afterReport, rawBefore, vulnsBefore) {
@@ -969,7 +1067,7 @@ async function main() {
       return;
     }
     if (attempt >= maxRepairs && lexiconFindings.length) {
-      const filteredResult = filterReportAfterLexiconHits(report, entries, { date, raw: workingRaw, vulns: workingVulns });
+      const filteredResult = filterReportUntilClean(report, entries, { date, raw: workingRaw, vulns: workingVulns });
       const finalReport = filteredResult.report;
       const finalLexiconSummary = {
         files: lexiconFiles,

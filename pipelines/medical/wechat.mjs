@@ -7,6 +7,11 @@ import * as cheerio from 'cheerio';
 import { renderMarkdownToWechat } from '@rbbtsn0w/wechat-markdown';
 import { publishWechatDrafts } from '../../scripts/wechat-publish.mjs';
 import {
+  MEDICAL_PUBLISH_LABEL,
+  assertPublishArticlesClean,
+  formatPublishGatePass,
+} from '../../scripts/lib/publish-gate.mjs';
+import {
   CHANNEL,
   ROOT,
   STATE_PREFIX,
@@ -22,6 +27,7 @@ import {
   writeTextFile,
 } from './lib/common.mjs';
 import { verifyPublishedReport } from './validate.mjs';
+import { loadMedicalLexicon } from './lib/policy.mjs';
 
 const MAX_HTML_CHARS = 18000;
 const MAX_ARTICLES_PER_DRAFT = 8;
@@ -195,9 +201,19 @@ export async function publishWithLedger({
   publishImpl = publishWechatDrafts,
   saveLedgerImpl = persistDraftLedger,
   fetchImpl = globalThis.fetch,
+  lexiconEntries,
+  publishGateLabel = MEDICAL_PUBLISH_LABEL,
+  chineseWordBoundary = true,
   logger = (line) => process.stdout.write(`${line}\n`),
 }) {
   if (!Array.isArray(articles) || articles.length === 0) throw new Error('没有可保存的文章。');
+  const gateEntries = Array.isArray(lexiconEntries)
+    ? lexiconEntries
+    : (await loadMedicalLexicon(root)).entries;
+  assertPublishArticlesClean(articles, gateEntries, {
+    label: publishGateLabel,
+    chineseWordBoundary,
+  });
   const plan = articles.map((article, index) => ({
     index: index + 1,
     title: article.title,
@@ -255,6 +271,9 @@ export async function publishWithLedger({
         proxyUrl: env.WECHAT_PROXY_URL || undefined,
         fetchImpl,
         log: logger,
+        lexiconEntries: gateEntries,
+        publishGateLabel,
+        chineseWordBoundary,
       });
     } catch (error) {
       throw new Error(`第 ${batch.index}/${ledger.batches.length} 批草稿结果不确定，记录已保持 in_flight，不自动重试：${error.message}`);
@@ -293,6 +312,12 @@ export async function publishMedicalDrafts({
     return { skipped: true, articleCount: 0 };
   }
   const articles = await buildArticles(report, { date });
+  const { entries: publishLexiconEntries } = await loadMedicalLexicon(root);
+  const publishGate = assertPublishArticlesClean(articles, publishLexiconEntries, {
+    label: MEDICAL_PUBLISH_LABEL,
+    chineseWordBoundary: true,
+  });
+  logger(formatPublishGatePass(publishGate));
   if (dryRun) {
     const outDir = path.join(root, '.tmp', `wechat-${CHANNEL}`, date);
     await fs.mkdir(outDir, { recursive: true });
@@ -321,6 +346,9 @@ export async function publishMedicalDrafts({
     coverPath,
     publishImpl,
     fetchImpl,
+    lexiconEntries: publishLexiconEntries,
+    publishGateLabel: MEDICAL_PUBLISH_LABEL,
+    chineseWordBoundary: true,
     logger,
   });
   await writeJsonFile(path.join(root, 'raw', CHANNEL, date, 'wechat-result.json'), {

@@ -866,6 +866,49 @@ test('draft ledger skips all completed batches on replay', async () => {
   }
 });
 
+test('publishWithLedger 在写草稿记录与调用微信接口前复核最终文章，命中即阻断', async () => {
+  const root = await tempPipeline();
+  try {
+    let publishCalls = 0;
+    let ledgerCalls = 0;
+    const articles = [{
+      title: '测试文章',
+      author: '小崔',
+      digest: '测试摘要',
+      content: '<p>正文包含测试禁词</p>',
+      content_source_url: 'https://example.com/report',
+    }];
+    await assert.rejects(
+      () => publishWithLedger({
+        date: DATE,
+        reportSha256: 'c'.repeat(64),
+        articles,
+        root,
+        env: {},
+        publishImpl: async () => {
+          publishCalls += 1;
+        },
+        saveLedgerImpl: async () => {
+          ledgerCalls += 1;
+        },
+        lexiconEntries: [{
+          term: '测试禁词',
+          normalized: '测试禁词',
+          ascii: false,
+          files: ['政治类型.txt'],
+        }],
+        logger: () => {},
+      }),
+      /发布前词库复核未通过（医学每日简报）/,
+    );
+    assert.equal(publishCalls, 0);
+    assert.equal(ledgerCalls, 0);
+    await assert.rejects(fs.access(path.join(root, draftLedgerRelPath(DATE))));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('CLI argument parsing validates dates', () => {
   assert.equal(parseRunArgs(['--date', DATE, '--verify-only']).verifyOnly, true);
   assert.equal(parseWechatArgs(['--date', DATE, '--draft-only']).date, DATE);

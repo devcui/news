@@ -15,13 +15,13 @@
 
 - **医学每日简报**：每天北京时间 07:00 生成，先收配置内 37 本顶刊白名单的 PubMed / Europe PMC 论文（最多 40 篇），再用最多 10 条医疗科技新闻补足，最多 50 条，最终按发布时间从近到远排列，采集层送入的全部合格候选都会写成条目，不凑数；内容合规审查只审涉政内容，只按 `pipelines/medical/config/policy.json` 扫描 4 个涉政词库文件（反动词库、政治类型、贪腐词库、新思想启蒙），按中文词边界匹配，长词内部偶合不误伤，涉政词库任一命中即视为硬性违规，命中条目由代码删除，只从干净备用候选补位；干净备用不足或全部删空时按实际剩余条数继续审计，符合条件的空报告也会发布，命中词句不交给模型判断；非涉政词库与正常医学术语不触发阻断，医学事实与表达严谨性仍按严格规则审查；报告写入 `reports/medical/YYYY-MM/YYYY_MM_DD.md`。人工运行入口：[Actions · Medical Daily Brief](https://github.com/devcui/news/actions/workflows/medical-daily.yml)。
 
-医学线已用 `workflow_dispatch` 手动跑通 2026-12-31 的全流程并通过审计，收录 50 条（白名单论文 40 篇、医疗科技新闻 10 条）、拆成 4 篇文章、生成 1 个公众号草稿。运行记录见 [医学每日简报说明](docs/medical-pipeline.md#实际运行记录)。定时任务尚未自然触发验证；它也不在上面的 AI 日报索引中（该索引只扫描 `reports/YYYY-MM/`）。
+医学线已用 `workflow_dispatch` 手动跑通 2026-12-31 的全流程并通过审计，收录 50 条（白名单论文 40 篇、医疗科技新闻 10 条）、拆成 4 篇文章、生成 1 个公众号草稿。运行记录见 [医学每日简报说明](docs/medical-pipeline.md#实际运行记录)。定时任务已在 2027-01-01 自然触发（比 cron 晚约 4 小时；当日 07:00 运行在词边界误报修复前失败，修复后 2027-01-02 运行验证了构建与草稿链路）；它也不在上面的 AI 日报索引中（该索引只扫描 `reports/YYYY-MM/`）。
 
 ## 项目说明
 
 这个仓库在 GitHub Actions 上每天自动生成一篇简体中文 AI 日报。它从固定的公开来源采集新闻、社区讨论、GitHub 项目和论文，也从公开漏洞公告里筛选未读过的漏洞情报。程序先对 RSS 和社区候选做 AI 相关性过滤（纯 AI 来源按白名单免检），再做历史已见与同轮重复两阶段去重，最后按 `config/weights.json` 的统一权重给前沿候选和论文打分排序：主清单目标 100 条，GitHub Top 20 合集存在时固定占 1 条，其余名额全部由前沿和论文竞争，论文不设固定配额、最低篇数和每源、每语言配额；采集层把选出的全部候选作为本次必须写入的 T 条（通常 T = 100，供应不足时 T 按实际数量减小并在 `raw.json` 记录缺口，不凑数、不报错），同时把后续候选保留为未写入去重状态的备用材料。随后由 DeepSeek Harness（DSH）按项目规则写满全部 T 条主清单和全部 M 条漏洞；报告先经过代码硬性检查和 AI 内容审计：程序先检查凭据、结构与数量，并用同步词库逐词扫描全文，任一命中即按硬性违规拦截、不交给模型判断；命中内容会被遮蔽，前 2 轮由 AI 删除或中性改写，并只能从程序预筛过的干净备用候选中补位，修订版重新校验、复扫。第 2 轮后如果只剩词库命中，程序直接删除命中的主清单/漏洞条目、重新编号并改写数据说明，复扫零命中且结构校验通过就按实际剩余条数发布，不再整期阻断；凭据、未解决的结构错误或模型审计等其他阻断问题仍不发布。最后由 `validate` 做最终结构校验，若本次经过词库过滤则按审计记录里哈希绑定的实际条数校验。全部通过后，才更新 README 索引和去重状态，并由单独的发布任务把报告、README、去重状态和同步后的技能在同一个提交里推回仓库。提交成功后，只读的 `wechat` 任务再把这份已审计的报告排版并保存到微信公众号草稿箱，默认不自动发布。
 
-它解决的问题很具体：每天要看的 AI 信息很多，来源又分散在英文、中文、日文、韩文站点里；手工整理耗时，直接让模型自由发挥又容易漏掉出处、写错数字、重复写旧闻，或者为少写找理由；如果直接把模型输出推上公开仓库或公众号，也可能误带敏感内容或凭据。这里把取数、AI 过滤、历史与同轮去重、按统一权重打分并确定当天条数、检查必需字段交给程序，把“根据程序选定的全部候选写出中文日报”交给 DSH，再用代码词库硬性扫描和独立的内容审计检查报告；发现违规时，程序会拦截命中内容，整改阶段只从筛过的备用候选里补位并重新校验、复审；两轮整改后仍存在的词库命中条目会被程序直接过滤，按实际剩余条数发布。公众号只在报告提交成功后保存草稿，由人工决定是否发布。选哪些条目、排到什么名次、当天写多少条由 `collect` 的权重和实际供应决定；DSH 不自行改候选池，必须写满程序选定的全部条目，也不能靠占位话凑数。
+它解决的问题很具体：每天要看的 AI 信息很多，来源又分散在英文、中文、日文、韩文站点里；手工整理耗时，直接让模型自由发挥又容易漏掉出处、写错数字、重复写旧闻，或者为少写找理由；如果直接把模型输出推上公开仓库或公众号，也可能误带敏感内容或凭据。这里把取数、AI 过滤、历史与同轮去重、按统一权重打分并确定当天条数、检查必需字段交给程序，把“根据程序选定的全部候选写出中文日报”交给 DSH，再用代码词库硬性扫描和独立的内容审计检查报告；发现违规时，程序会拦截命中内容，整改阶段只从筛过的备用候选里补位并重新校验、复审；两轮整改后仍存在的词库命中条目会被程序直接过滤，按实际剩余条数发布。公众号只在报告提交成功后保存草稿，排版后的最终文章在调用任何微信接口前由代码按同一词库再扫描一遍，命中就拒绝；是否需要发布仍由人工决定。选哪些条目、排到什么名次、当天写多少条由 `collect` 的权重和实际供应决定；DSH 不自行改候选池，必须写满程序选定的全部条目，也不能靠占位话凑数。
 
 在仓库里的产出只有一篇 Markdown 日报，不是网站，也不是实时资讯流；报告通过审计并提交后，还会由 `wechat` 任务排版并保存到微信公众号草稿箱（默认不自动发布）。仓库不导出 CSV，也不生成单独的漏洞 CSV、表格或附件。来源站点用什么语言发布，不影响最终产出：最终报告和公众号文章都使用中文：
 
@@ -109,7 +109,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 - 手动输入的 `date` 优先级最高；留空时依次参考环境变量 `REPORT_DATE`、仓库变量 `REPORT_DATE`、环境变量 `TARGET_DATE`、仓库变量 `TARGET_DATE`，都为空时取上海当天日期。
 - 工作流顶层权限为 `permissions: contents: read`；构建任务只有 `contents: read`，发布任务单独声明 `contents: write`，公众号任务只有 `contents: read`。发布任务只在构建成功、当天报告原本不存在时运行；公众号任务还要等发布任务成功后才运行。并发组为 `ai-daily-news`（`cancel-in-progress: false`），同一时间只运行一个发布流程。
 - 需要补发某个缺失日期时，可以在 `date` 里填该日期再运行。若该日期已经有报告，运行仍会直接跳过，不会重写，也不会重新保存草稿。手动触发没有单独的“跳过公众号”输入：只要当天报告原本不存在，且构建与发布成功，公众号任务也会执行（只保存到草稿箱，不自动发布）。
-- 只是把已有日报重发到草稿箱：在 Actions 左侧选择 `WeChat Resend Draft` → `Run workflow`，`report_path` 填 `reports/YYYY-MM/YYYY_MM_DD.md`，或在 `date` 填 `YYYY-MM-DD`（两者都留空表示上海当天）；只检出 main、安装依赖并执行 `node scripts/wechat-publish.mjs --draft-only --report ...`，不调用 DSH、不采集、不跑测试、不提交代码，也不会触发 `Daily AI News`。每次运行都会新建草稿，重复运行会多出重复草稿。
+- 只是把已有日报重发到草稿箱：在 Actions 左侧选择 `WeChat Resend Draft` → `Run workflow`，`report_path` 填 `reports/YYYY-MM/YYYY_MM_DD.md`，或在 `date` 填 `YYYY-MM-DD`（两者都留空表示上海当天）；工作流会先用 `scripts/clean-report.mjs` 删除报告里的词库命中条目、重编号并复扫，把清理后的报告提交回 `main`；确认清理成功后，可通过 `delete_media_ids` 传入旧草稿 ID 删除已确认要被替换的旧草稿，再调用 `scripts/wechat-publish.mjs --draft-only --report ...` 做最终词库门禁并保存新草稿。它不调用 DSH、不采集、不跑测试，也不会触发 `Daily AI News`；重复运行仍会新建草稿，除非显式传入旧的 `delete_media_ids`。
 - 已经发布过的报告不建议通过先删文件再重跑来重写：去重状态已经记录了当天入选的条目，重跑会被当作旧闻过滤，结果和原来不一致（见下文“去重与状态”）。
 
 ## Secret 与权限
@@ -119,18 +119,18 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | `DSH_TOKEN` | 仓库 Settings → Secrets and variables → Actions → New repository secret | 仅映射给 `summarize` 和 `audit` 两步的环境变量 `DEEPSEEK_API_KEY`，供 DSH 生成报告、内容审计以及审计发现问题后的自动整改和复审 |
 | `NVD_API_KEY` | 同上，可选 | 只传给 `collect:vulns`，缩短 NVD API 的请求间隔；不配置也能运行，只是 NVD 查询更慢、更容易受公共限流影响 |
 | `GITHUB_TOKEN` | 由 GitHub Actions 自动提供，不需要手工配置 | 构建任务只有只读权限，只传给 `collect` 和 `collect:vulns` 用于 GitHub API 搜索和 GHSA 漏洞抓取；发布任务单独有写权限，只在最后的提交推送步骤临时写入 `origin` URL，步骤退出即恢复不带 token 的 URL |
-| `APPID` | 仓库 Settings → Secrets and variables → Actions → New repository secret | 只映射给 `wechat` 任务保存草稿步骤的环境变量 `WECHAT_APP_ID`，用于获取公众号稳定 token、上传封面和调用 `draft/add` 创建草稿；默认与工作流只保存草稿，不提交发布。这是公众号 AppID，本身不是秘密，但仍按 Actions Secret 管理，只注入该步骤 |
-| `APPSECRET` | 同上 | 只映射给 `wechat` 任务保存草稿步骤的环境变量 `WECHAT_APP_SECRET`；公众号 AppSecret，属于敏感凭据。若怀疑泄露，需要在公众平台重置 AppSecret，并同步更新这个 Secret |
+| `APPID` | 仓库 Settings → Secrets and variables → Actions → New repository secret | 只映射给 `wechat` 任务保存草稿步骤，以及 `WeChat Resend Draft` 的删除旧草稿、保存新草稿步骤的环境变量 `WECHAT_APP_ID`，用于获取公众号稳定 token、上传封面、调用 `draft/add` 创建草稿和按需调用 `draft/delete`；默认与工作流只保存草稿，不提交发布。这是公众号 AppID，本身不是秘密，但仍按 Actions Secret 管理，只注入这些步骤 |
+| `APPSECRET` | 同上 | 只映射给上述公众号步骤的环境变量 `WECHAT_APP_SECRET`；公众号 AppSecret，属于敏感凭据。若怀疑泄露，需要在公众平台重置 AppSecret，并同步更新这个 Secret |
 
-`GITHUB_TOKEN` 在构建阶段是只读的，写权限只出现在 `publish` 任务最后一步；`NVD_API_KEY` 只出现在 `collect:vulns` 的 `env` 中；`DSH_TOKEN` 只出现在 `summarize` 和 `audit` 两步的 `env` 中，并映射成 `DEEPSEEK_API_KEY`；`APPID` 和 `APPSECRET` 只出现在 `wechat` 任务保存草稿步骤的 `env` 中，分别映射成 `WECHAT_APP_ID` 和 `WECHAT_APP_SECRET`。`WECHAT_PROXY_URL` 不是 Secret，默认值直接写在 `wechat` 保存草稿步骤的 `env` 里，指向用户自有的 Cloudflare Worker 代理；`build` 和 `publish` 任务都拿不到公众号凭据。`update-skills.mjs` 不读取、也不接收任何 GitHub token。仓库需要允许 Actions 向 `main` 分支写入，发布任务才能推送。
+`GITHUB_TOKEN` 在构建阶段是只读的，写权限只出现在 `publish` 任务最后一步，以及手动重发工作流中清洗报告的提交推送步骤；`NVD_API_KEY` 只出现在 `collect:vulns` 的 `env` 中；`DSH_TOKEN` 只出现在 `summarize` 和 `audit` 两步的 `env` 中，并映射成 `DEEPSEEK_API_KEY`；`APPID` 和 `APPSECRET` 只出现在 `wechat` 任务保存草稿步骤和手动重发的删除/保存草稿步骤的 `env` 中，分别映射成 `WECHAT_APP_ID` 和 `WECHAT_APP_SECRET`。`WECHAT_PROXY_URL` 不是 Secret，默认值直接写在这些步骤的 `env` 里，指向用户自有的 Cloudflare Worker 代理；`build` 和 `publish` 任务都拿不到公众号凭据。`update-skills.mjs` 不读取、也不接收任何 GitHub token。仓库需要允许 Actions 向 `main` 分支写入，发布任务和手动重发才能推送。
 
 ### 隔离与最小权限
 
 - 权限拆分：工作流顶层是 `permissions: contents: read`。`build` 任务只声明 `contents: read`，负责生成、测试、内容审计（含同步词库代码硬性扫描、命中内容遮蔽、结构校验错误捕获、最多 2 轮自动整改、备用候选补位和复审）、最终校验、更新索引和打包，超时 180 分钟，其中内容审计步骤单独限时 60 分钟；`publish` 任务单独声明 `contents: write`，只在 `build` 成功且当天报告不存在时运行，超时 20 分钟；`wechat` 任务只声明 `contents: read`，只在 `build` 与 `publish` 都成功且当天报告原本不存在时运行，超时 15 分钟。三个任务的 `checkout` 都设置 `persist-credentials: false`，不会把凭据留在仓库的 git 配置里。
 - 发布任务只做三件事：检出仓库、下载发布包、用 `git` 提交并推送。它不运行仓库里的 Node/Python 脚本，也不运行第三方技能；写 token 只在最后一步临时写入 `origin` URL，并用 `trap` 在步骤退出时恢复为无 token 地址；最多尝试 3 次 `git pull --rebase` + `git push`，不强制推送。
-- 公众号任务只做五件事：检出仓库、准备 Node 24、按锁文件安装 Node 依赖、下载审计后的发布包、运行 `node scripts/wechat-publish.mjs --draft-only --report "$REPORT_FILE"`。它在默认路径下只调用 `stable_token`、上传封面和 `draft/add` 创建草稿，不调用 `freepublish/submit`，也不轮询发布结果；不运行任何 Python/DSH 步骤，也不写仓库或去重状态，检出同样不保留凭据。该步骤只在自身 `env` 中拿到 `APPID`、`APPSECRET` 映射出的 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 和非秘密的 `WECHAT_PROXY_URL`，拿不到 `GITHUB_TOKEN`、`DSH_TOKEN` 或 `NVD_API_KEY`；脚本不启动子进程，直接读取本步骤的环境变量。排版使用仓库依赖 `@rbbtsn0w/wechat-markdown`，`npm ci` 在无 Secret 的环境中安装该依赖。
+- 公众号任务只做五件事：检出仓库、准备 Node 24、按锁文件安装 Node 依赖、下载审计后的发布包、运行 `node scripts/wechat-publish.mjs --draft-only --report "$REPORT_FILE"`。脚本在渲染前以及每次调用草稿接口前，都会用共享词库扫描最终文章的标题、摘要、正文 HTML 和原文链接，任一命中就失败且不调用任何微信接口；通过后才在默认路径下调用 `stable_token`、上传封面和 `draft/add` 创建草稿，不调用 `freepublish/submit`，也不轮询发布结果。它不运行任何 Python/DSH 步骤，也不写仓库或去重状态，检出同样不保留凭据。该步骤只在自身 `env` 中拿到 `APPID`、`APPSECRET` 映射出的 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 和非秘密的 `WECHAT_PROXY_URL`，拿不到 `GITHUB_TOKEN`、`DSH_TOKEN` 或 `NVD_API_KEY`；脚本不启动子进程，直接读取本步骤的环境变量。排版使用仓库依赖 `@rbbtsn0w/wechat-markdown`，`npm ci` 在无 Secret 的环境中安装该依赖。
 - 子进程环境白名单：`scripts/lib/child-env.mjs` 的 `buildSafeEnv` 只保留 `PATH`、`HOME`、临时目录、系统目录、代理和 `DSH_*` 等运行必需项，再加上调用方显式追加的变量。第三方采集脚本（cclank、OPML、dailypaper、GitHub 读取）、`summarize`/`audit` 启动的 DSH、以及 `git sync` 都通过它构造环境；没有显式追加 token 的子进程不会继承 `GITHUB_TOKEN`、`NVD_API_KEY` 或 `DSH_TOKEN`。`wechat` 任务不启动子进程，公众号凭据只注入它自己的发布步骤。
-- 脱敏与发布包隔离：stderr、错误信息和审计日志在写入前先脱敏；词库命中词句不会进入模型提示词、错误日志或审计摘要：主日报的审计/整改提示词把命中内容替换为 `【词库命中已遮蔽】`，审计记录只保存词数、次数和命中行号，不保存命中词句。报告正文里如果出现疑似令牌、密钥、私钥或已知 Secret 原文，`audit` 会在调用模型前直接按 P0“凭据泄漏”阻断，凭据相关 finding 的 quote 只写 `[已隐藏]`。发布包 artifact（`publish-bundle`）只包含报告、`README.md`、`state/seen.json`、`state/vuln-seen.json`、`skills.lock.json` 和 `.dsh/skills`；`publish` 和 `wechat` 都从这份发布包读取已审计的报告与索引，不会拿到模型原始输出、审计提示词或整改过程文件。
+- 脱敏与发布包隔离：stderr、错误信息和审计日志在写入前先脱敏；词库命中词句不会进入模型提示词、错误日志或审计摘要：主日报的审计/整改提示词把命中内容替换为 `【词库命中已遮蔽】`，审计记录只保存词数、次数和命中行号，不保存命中词句。报告正文里如果出现疑似令牌、密钥、私钥或已知 Secret 原文，`audit` 会在调用模型前直接按 P0“凭据泄漏”阻断，凭据相关 finding 的 quote 只写 `[已隐藏]`。发布包 artifact（`publish-bundle`）只包含报告、`README.md`、`state/seen.json`、`state/vuln-seen.json`、`skills.lock.json` 和 `.dsh/skills`；`publish` 和 `wechat` 都从这份发布包读取已审计的报告与索引，不会拿到模型原始输出、审计提示词或整改过程文件。独立于上游审计标记，`scripts/wechat-publish.mjs` 与医学线 `publishWithLedger` 在调用微信草稿接口前还会各自按词库复扫最终文章；手动重发会先用 `scripts/clean-report.mjs` 清洗报告并提交回 `main`。
 - 失败诊断 artifact（`daily-debug-<run_id>`）只上传 `raw/<date>/raw.json`、`raw/<date>/vulns.json`、`raw/<date>/vulns.md`、`raw/<date>/audit.json`、`state/seen.json`、`state/vuln-seen.json` 和 `skills.lock.json`，用于定位输入材料和审计结论。审计/整改提示词、模型原始输出、DSH stderr 日志、词库命中词句、整改尝试文件（`audit-repair-attempt-*`）和模型返回的审计原文摘录都不上传；疑似凭据被拦截时，`audit.json` 里的 quote 只有 `[已隐藏]`；词库命中时 `audit.json` 只保留统计和行号，不保存命中词句。
 
 ### Secret 缺失或过期时会发生什么
@@ -159,7 +159,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | 5 | 安装 Python 3.12 | `actions/setup-python@v5`（Python `3.12`，pip 缓存 `requirements.txt`） | Python 供采集技能脚本使用 |
 | 6 | 安装 Node 依赖 | `npm ci`（超时 10 分钟） | 版本以 `package-lock.json` 为准 |
 | 7 | 同步第三方技能 | `node scripts/update-skills.mjs`（超时 15 分钟） | 按 `skills.lock.json` 同步 5 个上游技能：`news-aggregator-skill`、`dailypaper-skills`、`sepia`、`classify-speech`、`sensitive-lexicon`；不传 `GITHUB_TOKEN`；不设置 `STRICT_SKILL_SYNC`，同步失败只告警并保留已提交的锁定版本 |
-| 8 | 离线测试 | `npm test`（超时 10 分钟） | 217 项离线测试（17 个测试文件，含 18 个内容审计测试、25 个公众号草稿/渲染 mock 测试、3 个子进程环境测试、4 个工作流权限与 Secret 隔离测试等），不调用模型和外部 API，也不访问真实微信 API |
+| 8 | 离线测试 | `npm test`（超时 10 分钟） | 236 项离线测试（20 个测试文件，含 20 项内容审计测试、5 项历史报告清洗测试、4 项发布门禁测试、4 项草稿删除 CLI 测试、公众号草稿/渲染 mock 测试、3 个子进程环境测试、5 个工作流权限与 Secret 隔离测试等），不调用模型和外部 API，也不访问真实微信 API |
 | 9 | 安装 Python 依赖 | `python -m pip install -r .dsh/skills/news-aggregator-skill/requirements.txt`（超时 5 分钟） | 只安装 `requests`、`beautifulsoup4` 等轻量依赖，不安装 Playwright |
 | 10 | 采集主清单候选 | `npm run collect`（超时 20 分钟；环境变量 `REPORT_DATE`、`GITHUB_TOKEN`） | 按 AI 过滤、历史/同轮去重和统一权重全局选出当天主清单 T 条（目标 100，供应不足时按实际供应减小并记录 `shortfall`），并把未入选的后续候选保留在 `raw.reserves.frontier` / `raw.reserves.papers`；生成 `raw/<date>/raw.json`、`raw/<date>/raw.md`；`raw/` 被 `.gitignore` 忽略 |
 | 11 | 采集漏洞情报 | `npm run collect:vulns`（超时 10 分钟；`REPORT_DATE`、`GITHUB_TOKEN`、`NVD_API_KEY`，`NEWS_VULN_STATE_FILE=state/vuln-seen.json`） | 生成 `raw/<date>/vulns.json`、`raw/<date>/vulns.md`；脚本只读取漏洞去重状态，不写入 |
@@ -189,7 +189,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | 2 | 安装 Node.js 24 | `actions/setup-node@v4`（Node `24`） | 为公众号脚本准备 Node 24，不运行 Python/DSH 步骤 |
 | 3 | 安装 Node 依赖 | `npm ci`（超时 10 分钟） | 按 `package-lock.json` 安装 `@rbbtsn0w/wechat-markdown`；此步骤不注入任何 Secret |
 | 4 | 下载发布包 | `actions/download-artifact@v4`，名称 `publish-bundle`，解压到 `.` | 只拿到已通过 `validate` 和 `audit` 的报告、README、两个 state、`skills.lock.json` 和 `.dsh/skills`；不下载 raw 调试材料 |
-| 5 | 保存到微信公众号草稿箱 | 运行 `node scripts/wechat-publish.mjs --draft-only --report "$REPORT_FILE"`；默认经 Cloudflare Worker 代理 `https://aged-resonance-9dd8.devcui.workers.dev` 转发微信 API，默认作者“小崔”；用 `@rbbtsn0w/wechat-markdown` 渲染并拆成多篇，上传封面，调用 `stable_token` → `uploadimg` → `draft/add` 创建草稿；不调用 `freepublish/submit`，也不轮询发布结果 | 超时 10 分钟（任务总超时 15 分钟）；环境变量 `REPORT_DATE`、`REPORT_FILE`、`WECHAT_APP_ID: ${{ secrets.APPID }}`、`WECHAT_APP_SECRET: ${{ secrets.APPSECRET }}`、`WECHAT_PROXY_URL: https://aged-resonance-9dd8.devcui.workers.dev`；不接收 `GITHUB_TOKEN`、`DSH_TOKEN` 或 `NVD_API_KEY` |
+| 5 | 保存到微信公众号草稿箱 | 运行 `node scripts/wechat-publish.mjs --draft-only --report "$REPORT_FILE"`；渲染前后各用共享词库扫描最终文章，命中即失败且不调用任何微信接口；通过后默认经 Cloudflare Worker 代理 `https://aged-resonance-9dd8.devcui.workers.dev` 转发微信 API，默认作者“小崔”；用 `@rbbtsn0w/wechat-markdown` 渲染并拆成多篇，上传封面，调用 `stable_token` → `uploadimg` → `draft/add` 创建草稿；不调用 `freepublish/submit`，也不轮询发布结果 | 超时 10 分钟（任务总超时 15 分钟）；环境变量 `REPORT_DATE`、`REPORT_FILE`、`WECHAT_APP_ID: ${{ secrets.APPID }}`、`WECHAT_APP_SECRET: ${{ secrets.APPSECRET }}`、`WECHAT_PROXY_URL: https://aged-resonance-9dd8.devcui.workers.dev`；不接收 `GITHUB_TOKEN`、`DSH_TOKEN` 或 `NVD_API_KEY` |
 
 失败时，构建任务最后会尝试用 `actions/upload-artifact@v4` 上传诊断文件（名称为 `daily-debug-<run_id>`，保留 7 天）：只包括 `raw/<date>/raw.json`、`raw/<date>/vulns.json`、`raw/<date>/vulns.md`、`raw/<date>/audit.json`、两个 state 文件和 `skills.lock.json`；提示词、模型原始输出、DSH stderr 日志和词库命中词句都不上传。`raw/` 不会进入仓库，上传与否以这些文件实际存在为准。工作流没有 CSV 生成或上传步骤，不会把日报或漏洞导出成 CSV 产物。
 
@@ -218,13 +218,13 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 - 历史上完整发布路径的 `freepublish/submit` 接口曾返回 `48001`（接口未授权）：发布接口通常只对认证公众号（企业等已认证主体）和认证服务号开放，个人主体或未认证账号可能没有该权限；草稿 API 在该账号上正常。因此默认改走草稿箱，不再依赖发布接口权限。
 - 微信返回 `40164` 时，表示调用 IP 不在白名单：需要把 Worker 的出网公网 IP 加入公众号后台的 IP 白名单（报错信息里通常会给出 IP）。不要添加 GitHub Actions 运行器的动态 IP；默认走 Worker 代理就是为了避开每次运行 IP 变化的问题。
 - Worker 会接触 AppSecret 和带 `access_token` 的请求，必须使用自己控制、可信的 Worker；默认代理地址只是当前配置，不是公共保障。代理失败时脚本不会静默改成直连，除非显式设置 `WECHAT_DIRECT=1` 做应急直连（此时更易触发 `40164`）。
-- 脚本没有跨运行的幂等保护：同一份日报重复执行会再次创建草稿（默认模式）或再次提交发布（仅显式 `--publish`）；`draft/add` 和 `freepublish/submit` 没有幂等键。工作流靠“报告已存在则跳过”避免正常重复运行，但这也意味着公众号步骤在报告提交之后失败时，重跑同一天工作流不会补存；应先去公众号后台核对草稿箱，再决定是否人工补存，不要直接反复重跑。默认草稿模式不包含发布轮询；草稿接口失败时不会自动重试，如果一次运行拆成多篇，可能已有部分批次成功，错误信息会说明前几批已完成。
+- 脚本没有跨运行的幂等保护：同一份日报重复执行会再次创建草稿（默认模式）或再次提交发布（仅显式 `--publish`）；`draft/add` 和 `freepublish/submit` 没有幂等键。工作流靠“报告已存在则跳过”避免正常重复运行，但这也意味着公众号步骤在报告提交之后失败时，重跑同一天工作流不会补存；现在可手动触发 `WeChat Resend Draft`：它先清洗报告中的词库命中条目、把清理结果提交回 `main`，再按需删除旧草稿并保存新的干净草稿。默认草稿模式不包含发布轮询；草稿接口失败时不会自动重试，如果一次运行拆成多篇，可能已有部分批次成功，错误信息会说明前几批已完成。
 
-草稿模式已经实测：2026-12-31 的 Actions 运行 52823018796 成功把整份日报保存为 9 篇文章（2 个草稿批次：8+1），未调用发布接口；手动重发工作流 `WeChat Resend Draft` 已用 2026-12-31 的日报实测成功（运行 [52877649948](https://github.com/devcui/news/actions/runs/52877649948)，8+1 批），只重新保存草稿，不采集、不调用 DSH、不提交代码。此前 `48001` 来自 `freepublish/submit` 无权限，不是草稿接口问题；`wechat` 任务已包含 `npm ci` 安装排版依赖。
+草稿模式已经实测：2026-12-31 的 Actions 运行 52823018796 成功把整份日报保存为 9 篇文章（2 个草稿批次：8+1），未调用发布接口；旧版手动重发工作流也曾在 2026-12-31 的日报上实测保存草稿（运行 [52877649948](https://github.com/devcui/news/actions/runs/52877649948)，8+1 批）。那个版本只重新保存草稿，不检查词库、不提交清洗结果，现已被下面的清洗 + 删除 + 保存流程取代；此前 `48001` 来自 `freepublish/submit` 无权限，不是草稿接口问题；`wechat` 任务已包含 `npm ci` 安装排版依赖。
 
 ## 多技能如何分工
 
-这个项目组合了六个技能，但它们不是六个独立服务，也不会每个技能各调一次模型。采集阶段由 Node 脚本调起第三方技能里的 Python 程序取数，并由 `collect.mjs` 完成 AI 过滤、两阶段去重、加权全局排序、确定当天条数和保留备用候选；生成阶段由 DSH 做两次调用，读取 `ai-news-daily` 的适配规则和 `sepia` 的中文审校参考，把程序预选的 T 条主清单和 M 条漏洞全部写出；校验之后由 `audit` 先做程序硬性检查：凭据泄漏直接阻断；`sensitive-lexicon` 的 12 个词库文件全部 3696 个词条由代码逐词扫描，任一命中即按硬性违规拦截并跳过当轮 AI 审计，词库命中不会交给模型做语境豁免；凭据、结构与词库扫描全部通过后，才调用 DSH 按 `classify-speech` 的规范原文做内容审计。命中词句在提示词里被遮蔽，也不写入审计记录；自动整改最多 2 轮，只允许删改或从程序预筛的干净备用候选补位，并在整改轮内恢复目标条数，每轮后重新 `validate`、重扫词库并复审；两轮后如果只剩词库命中，程序直接过滤命中的主清单/漏洞条目、重新编号并复扫，零命中且结构校验通过就按实际剩余条数发布，不再整期阻断。
+这个项目组合了六个技能，但它们不是六个独立服务，也不会每个技能各调一次模型。采集阶段由 Node 脚本调起第三方技能里的 Python 程序取数，并由 `collect.mjs` 完成 AI 过滤、两阶段去重、加权全局排序、确定当天条数和保留备用候选；生成阶段由 DSH 做两次调用，读取 `ai-news-daily` 的适配规则和 `sepia` 的中文审校参考，把程序预选的 T 条主清单和 M 条漏洞全部写出；校验之后由 `audit` 先做程序硬性检查：凭据泄漏直接阻断；`sensitive-lexicon` 的 12 个词库文件全部 3696 个词条由代码逐词扫描，任一命中即按硬性违规拦截并跳过当轮 AI 审计，词库命中不会交给模型做语境豁免；凭据、结构与词库扫描全部通过后，才调用 DSH 按 `classify-speech` 的规范原文做内容审计。命中词句在提示词里被遮蔽，也不写入审计记录；自动整改最多 2 轮，只允许删改或从程序预筛的干净备用候选补位，并在整改轮内恢复目标条数，每轮后重新 `validate`、重扫词库并复审；两轮后如果只剩词库命中，程序直接过滤命中的主清单/漏洞条目、重新编号并复扫，零命中且结构校验通过就按实际剩余条数发布，不再整期阻断。最后，公众号保存前还会由代码对渲染后的文章标题、摘要、正文 HTML 和原文链接按同一词库再扫描一次，命中就拒绝调用任何微信接口；手动重发则在发送前先清洗报告并把清洗结果提交回 `main`。
 
 | 技能 | 来源与归属 | 在流程里做什么 | 运行方式与回退 |
 | --- | --- | --- | --- |
@@ -304,16 +304,16 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 
 | 路径 | 作用 |
 | --- | --- |
-| `.github/workflows/daily.yml` | 每天的定时与手动流程，分 `build`、`publish`、`wechat` 三个任务：`build` 只读，负责日期计算、离线测试、同步技能、采集主清单与漏洞、DSH 生成、校验、内容审计与自动整改（步骤超时 60 分钟）、更新索引、记录状态和打包，失败时上传受限诊断文件；`publish` 只写，负责检出、下载发布包、提交推送；`wechat` 只读，等 `build` 和 `publish` 都成功后下载同一发布包，调用 `--draft-only` 保存到公众号草稿箱；当天报告已存在时三者不生成、不提交、也不保存草稿 |
-| `.github/workflows/wechat-resend.yml` | 手动触发的 `WeChat Resend Draft`：输入已有日报的 `report_path`（`reports/YYYY-MM/YYYY_MM_DD.md`）或 `date`（`YYYY-MM-DD`），只检出 main、安装依赖并用 `--draft-only` 重新保存到公众号草稿箱；不采集、不调用 DSH、不跑测试、不写仓库；每次运行都会新建草稿 |
+| `.github/workflows/daily.yml` | 每天的定时与手动流程，分 `build`、`publish`、`wechat` 三个任务：`build` 只读，负责日期计算、离线测试、同步技能、采集主清单与漏洞、DSH 生成、校验、内容审计与自动整改（步骤超时 60 分钟）、更新索引、记录状态和打包，失败时上传受限诊断文件；`publish` 只写，负责检出、下载发布包、提交推送；`wechat` 只读，等 `build` 和 `publish` 都成功后下载同一发布包，调用 `--draft-only` 保存到公众号草稿箱，脚本在渲染前后按词库复扫最终文章，命中直接失败；当天报告已存在时三者不生成、不提交、也不保存草稿 |
+| `.github/workflows/wechat-resend.yml` | 手动触发的 `WeChat Resend Draft`：输入已有日报的 `report_path`（`reports/YYYY-MM/YYYY_MM_DD.md`）或 `date`（`YYYY-MM-DD`），先做词库清洗、校验并复扫，把清理后的报告提交回 `main`；确认清理成功后按需删除 `delete_media_ids` 指定的旧草稿，再用 `--draft-only` 保存清洗后的报告（脚本还有最终词库门禁）。它不采集、不调用 DSH、不跑测试；清理结果会写入仓库 |
 | `README.md` | README 顶部是自动生成的日报索引；更新索引时不要删除索引上下方的起止注释标记（脚本靠它们定位索引区间，README 中只能各出现一次） |
-| `docs/wechat-publishing.md` | 微信公众号发布说明：Worker 代理协议与凭据边界、账号认证与 `freepublish` 权限、`40164` 白名单、错误码、幂等风险和本地演练方法；其中自动发布/轮询部分描述的是旧版 `--publish`，当前默认和工作流只保存草稿，以脚本默认行为及本文为准 |
+| `docs/wechat-publishing.md` | 微信公众号发布说明：最终词库门禁、手动重发清洗与删除旧草稿流程、Worker 代理协议与凭据边界、账号认证与 `freepublish` 权限、`40164` 白名单、错误码、幂等风险和本地演练方法；其中自动发布/轮询部分描述的是旧版 `--publish`，当前默认和工作流只保存草稿，以脚本默认行为及本文为准 |
 | `assets/wechat-cover.jpg` | 公众号默认封面图素材（实际文件为 jpg，没有 png 版本）；保存草稿时上传到微信图片素材，供 `draft/add` 使用 |
 | `reports/YYYY-MM/YYYY_MM_DD.md` | 日报，按年月分目录，每个日期一篇。当前已发布 `reports/2026-12/2026_12_31.md`，README 顶部索引已自动加入该日期；旧版根目录 `2026_12_30.md` 等旧日报和旧目录布局不再沿用。新报告由后续成功运行写入对应年月目录，并自动加入索引和同一个提交 |
 | `config/sources.json` | 35 个 RSS/Atom 源、7 个 cclank 子源、AI 免检白名单、`targetTotal`（100）、`paperPoolTarget`（99）、`reserveFrontier` / `reservePapers`（默认各 30 条）等采集上限、每源抓取限制和超时配置 |
 | `config/weights.json` | 动态权重配置（本轮新增）：前沿/论文类型权重，热度、新鲜度、摘要、来源质量、HF 点赞等信号权重，归一化上限与半衰期，语言乘数（zh/ja/ko 1.05，en 1.0）；缺失时 `collect.mjs` 使用内置默认值 |
 | `config/dailypaper.json` | `dailypaper-skills` 的论文关键词、领域加分和筛选配置；当前 `top_n=33`、`candidate_pool_size=60`、近 3 天窗口 |
-| `config/audit.json` | 内容审计配置：规范目录与 6 个 L0–L4 文件、同步词库目录（自动读取全部 `.txt` 文件）、扫描列表截断上限 `maxHitTerms`/`maxHitLines`（只限制底层预览列表，硬性阻断与整改使用全量命中）、最多 2 轮自动整改 `maxRepairAttempts`、单次 DSH 超时 `timeoutMs`（600000）；不含敏感词表或词长阈值 |
+| `config/audit.json` | 内容审计配置：规范目录与 6 个 L0–L4 文件、同步词库目录（自动读取全部 `.txt` 文件）、扫描结果展示上限 `maxHitTerms`/`maxHitLines`（只影响给提示词的命中摘要，硬性阻断与整改使用全量命中）、最多 2 轮自动整改 `maxRepairAttempts`、单次 DSH 超时 `timeoutMs`（600000）；不含敏感词表或词长阈值 |
 | `scripts/collect.mjs` | 主清单采集：调用 `news-aggregator-skill`、`dailypaper-skills`，失败时回退到原生接口/RSS；完成 AI 过滤、历史/同轮去重、按 `config/weights.json` 统一权重全局排序后选出当天主清单 `targetN` 条（目标 100），并把后续候选保留为 `raw.reserves.frontier` / `raw.reserves.papers`；候选供应不足时记录 `shortfall` 并按实际数量输出，不因不足 100 抛硬错；写入 `raw/` |
 | `scripts/collect-vulns.mjs` | 漏洞采集：CISA KEV、NVD API 2.0、GHSA，质量门槛、风险排序与 50 条目标；把未入选的合格候选保留在 `vulns.reserves`（默认最多 20 条）；无任何合格或未见候选时直接报错，不写空报告；只读取漏洞状态 |
 | `scripts/dedupe.mjs` | 主清单的规范化、指纹、旧闻过滤和状态读写 |
@@ -321,19 +321,22 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | `scripts/summarize.mjs` | 读取采集材料和 `ai-news-daily`、`sepia` 规则，按摘要上限裁剪材料；提示词要求写满程序按权重预选的 `raw.meta.targetN` 条主清单（不得自行跳过、删减、合并；`raw.papers` 每篇都必须写入；供应不足由采集层降低 T 并说明缺口），并按 `vulns.meta.targetN` 恰好写满全部漏洞；不得用占位话凑数；分两次调用 DSH headless（主清单 + 漏洞），通过环境白名单启动 DSH，拼接并写入日报 |
 | `scripts/validate.mjs` | 对报告做确定性校验：结构、连续编号、主清单条数必须等于 `min(raw.meta.targetN, 候选容量)`（通常即全部 T 条，不得少写、跳过、重复或超写；`targetN` 为 0..100）、论文不超候选池、GitHub 合集完整且子项数等于 G、字段、链接来源、少于 100 条时的缺口说明、占位/元话语拒绝、正文与 GitHub 子项防呆下限、漏洞条数精确等于 `vulns.meta.targetN`、漏洞五字段与 `是什么` ≥20 汉字等；仅当 `audit.json` 为通过、带 `filtered` 且哈希与报告一致时，才按审计过滤后的实际条数扣减校验 |
 | `scripts/audit.mjs` | 内容审计与自动整改：先扫描凭据（命中直接 P0 阻断），再通过 `scripts/lib/sensitive-lexicon.mjs` 读取同步词库全部文件并用代码逐词扫描报告；词库任一命中即跳过当轮 AI 审计，作为 P0“严重违规-词库命中”进入自动整改；结构校验通过、凭据/词库均无命中后，才读取 `classify-speech` L0–L4 规范并调用 DSH headless 返回严格 JSON；发现 `P0`/`P1`/`P2` 或硬性命中时最多自动整改 2 轮，只允许用 `reserve_frontier` / `reserve_papers` / `reserve_vulnerabilities` 中不含词库命中词的备用候选补位，每轮重跑 `validate` 和全部硬性扫描并复审；第 2 轮后如果只剩词库命中，程序过滤命中的主清单/漏洞条目、重新编号并重写数据说明，复扫零命中且结构校验通过就按实际剩余条数发布并在 `audit.json` 记录 `filtered`；过滤后仍有残留、非词库问题超过轮数、格式错误、调用失败或疑似凭据才以非零退出并阻断发布；通过后 `mergeUsedReserves` 只把报告实际引用的备用候选并入正式数组；写入 `raw/<date>/audit.json`、`audit.md` 及提示词/整改文件 |
+| `scripts/clean-report.mjs` | 历史报告清洗 CLI：读取报告，用共享词库扫描命中的主清单/漏洞/合集条目，反复用 `filterReportAfterLexiconHits` 删除、重新编号、重写数据说明并复扫直到零命中（最多 20 轮）；再校验标题日期、`## 漏洞情报` 标题、主清单与漏洞连续编号、条目数及数据说明，校验通过后用临时文件原子写回；不调用 `validateReport`，不依赖 `audit.json`；`--check` 只报告是否干净，不改文件；`--date` 可由报告路径推导；供 `WeChat Resend Draft` 新流程使用 |
 | `scripts/lib/sensitive-lexicon.mjs` | 共享词库扫描模块：按传入文件列表读取同步词库文件的全部非空词条，不做长度或字符过滤；按词条匹配报告并给出行号，纯 ASCII 按整词、其余默认按子串、不区分大小写；传入 `chineseWordBoundary` 时中文按词边界匹配、长词内部不误伤；主日报读取全部 12 个词库文件并使用默认扫描，医学线按 `pipelines/medical/config/policy.json` 只读取 4 个涉政词库文件并启用词边界模式 |
+| `scripts/lib/publish-gate.mjs` | 公众号发布前的最终内容门禁：按给定词库读取全部非空词条，扫描渲染后的每篇文章（标题、摘要、正文 HTML、原文链接和 `content_source_url` 等），返回命中词数、次数和条目位置；只用于保存草稿/发布前的硬性拦截，不修改文章内容 |
 | `scripts/lib/child-env.mjs` | 子进程环境白名单 `buildSafeEnv`、错误/日志脱敏 `redactSecrets`、疑似凭据扫描 `findTokenLikeStrings`；供采集、技能同步、DSH 生成/审计和 git 同步使用 |
 | `scripts/commit-state.mjs` | 在 `validate` 与 `audit`（含自动整改）都通过后，只把报告中最终入选的主清单候选和漏洞写入 `state/seen.json`、`state/vuln-seen.json`（含审计整改实际引用并合并的备用候选）；未入选和未使用的 reserves 不标记 |
 | `scripts/update-readme-index.mjs` | 扫描 `reports/YYYY-MM/YYYY_MM_DD.md`，生成 README 顶部标记之间的索引；支持 `--readme`、`--reports-root` 或环境变量 `README_PATH`、`REPORTS_ROOT` |
 | `scripts/update-skills.mjs` | 按 `skills.lock.json` 同步 5 个第三方技能的最新版本，只使用 Node 内置模块、`git` 和环境白名单，不接收 GitHub token |
-| `scripts/wechat-publish.mjs` | 微信公众号草稿保存：用 `@rbbtsn0w/wechat-markdown` 转内联样式 HTML，按单篇 18,000 字符目标（硬上限 20,000 字符）拆成多篇，保留顶层 `N.` 连续编号和随篇脚注，默认作者“小崔”，默认封面 `assets/wechat-cover.jpg`；默认及 `--draft-only` 只走 `stable_token` → `uploadimg` 上传封面 → `draft/add` 创建草稿（每批最多 8 篇），不调用 `freepublish/submit`、不轮询；显式 `--publish` 才保留旧版完整发布与轮询逻辑（生产不用）；默认经 Cloudflare Worker 代理；`--dry-run` 只写 `.tmp/wechat-dry-run/`，不联网、不调用微信 API；没有跨运行幂等 |
+| `scripts/wechat-publish.mjs` | 微信公众号草稿保存：先用 `scripts/lib/publish-gate.mjs` 按主日报全部词库扫描最终文章，命中即失败且不调用任何微信接口；通过后用 `@rbbtsn0w/wechat-markdown` 转内联样式 HTML，按单篇 18,000 字符目标（硬上限 20,000 字符）拆成多篇，保留顶层 `N.` 连续编号和随篇脚注，默认作者“小崔”，默认封面 `assets/wechat-cover.jpg`；默认及 `--draft-only` 只走 `stable_token` → `uploadimg` 上传封面 → `draft/add` 创建草稿（每批最多 8 篇），不调用 `freepublish/submit`、不轮询；显式 `--publish` 才保留旧版完整发布与轮询逻辑（生产不用）；默认经 Cloudflare Worker 代理；`--dry-run` 不联网、不调用微信 API；没有跨运行幂等；导出 `deleteWechatDrafts` 按 media_id 删除旧草稿 |
+| `scripts/wechat-delete-drafts.mjs` | 手动重发用的旧草稿删除 CLI：`--media-ids "ID1,ID2"` 通过 Worker 调用 `stable_token` → `draft/delete`，仅删除 ID 以 `Ee` 开头且长度合理的草稿，支持 `--dry-run`；不会删除不存在的草稿，逐批最多 8 个并输出结果 |
 | `skills.lock.json` | 锁定 5 个上游技能的仓库、分支、提交和包含文件：`news-aggregator-skill`、`dailypaper-skills`、`sepia`、`classify-speech`（`master`）、`sensitive-lexicon` |
 | `.dsh/skills/` | 六个技能的隔离副本：本地适配规则 `ai-news-daily`，以及由同步脚本更新的 5 个上游技能 `news-aggregator-skill`、`dailypaper-skills`、`sepia`、`classify-speech`、`sensitive-lexicon` |
 | `state/seen.json` | 主清单已见指纹与首次收录日期 |
 | `state/vuln-seen.json` | 漏洞已见指纹与首次收录日期 |
-| `tests/` | 17 个测试文件、217 项离线测试：采集解析与编排（含 `collect-orchestrator` 12 项）、动态权重排序（统一分数、语言乘数、论文池 99、无固定配额、候选不足与 0 论文不报错）、AI 相关性过滤（标题或摘要）、回退、去重、状态提交、漏洞采集与去重（`collect-vulns` 33 项，含 reserves）、报告校验（必须写满、`targetN`、短缺说明、占位/元话语拒绝和深度防呆、词库过滤后按实际条数校验与全部过滤为 0 条）、生成提示词与摘要裁剪、论文链接修复、内容审计与自动整改（18 项，含词库全量硬性命中、命中内容遮蔽、备用候选预筛、结构校验错误进入整改、两轮后过滤命中条目并重编号、中文词边界选项）、子进程环境白名单（3 项）、工作流权限与 Secret 隔离（4 项）、技能同步、README 索引、公众号草稿保存与渲染（25 项）等；不调用模型或外部 API |
-| `tests/audit.test.mjs` | 18 项内容审计离线测试：词库全量读取与硬性命中（含单字与短 ASCII）、全量命中转阻断项、包含遮蔽占位符的审计/整改提示词、不再携带自造零容忍词表、中文词边界选项、审计 JSON 校验、自动整改轮数与备用候选合并、失败阻断、结构校验错误进入整改、第 2 轮后过滤词库命中条目并重新编号等，全部 mock DSH，不调用真实模型 |
-| `tests/wechat-publish.test.mjs` | 25 项公众号离线测试，全部 mock `fetch`；覆盖第三方 Markdown 渲染、拆分与编号/脚注、批次、稳定 token、封面素材、Worker 代理的 `GET`/`POST`/`UPLOAD`、默认只保存草稿（不调用 `freepublish/submit`）、`--publish` 兼容路径、CLI 演练、缺少 Secret 和日志脱敏等，不连接真实微信 API |
+| `tests/` | 20 个测试文件、236 项离线测试：采集解析与编排（含 `collect-orchestrator` 12 项）、动态权重排序、AI 相关性过滤、回退、去重、状态提交、漏洞采集与去重（`collect-vulns` 33 项）、报告校验（27 项）、生成提示词与摘要裁剪、内容审计与自动整改（20 项）、历史报告清洗（5 项）、发布门禁（4 项）、旧草稿删除 CLI（4 项）、子进程环境白名单（3 项）、工作流权限与 Secret 隔离（5 项，含重发工作流清洗/提交/删除/保存顺序测试）、技能同步、README 索引、公众号草稿保存与渲染（29 项）等；不调用模型或外部 API |
+| `tests/audit.test.mjs` | 20 项内容审计离线测试：词库全量读取与硬性命中、全量命中转阻断项、包含遮蔽占位符的审计/整改提示词、中文词边界选项、审计 JSON 校验、自动整改轮数与备用候选合并、失败阻断、结构校验错误进入整改、第 2 轮后过滤词库命中条目并重新编号等，全部 mock DSH，不调用真实模型 |
+| `tests/wechat-publish.test.mjs` | 29 项公众号离线测试，全部 mock `fetch`；覆盖第三方 Markdown 渲染、拆分与编号/脚注、批次、稳定 token、封面素材、Worker 代理的 `GET`/`POST`/`UPLOAD`/`DELETE`、默认只保存草稿、`--publish` 兼容路径、CLI 演练、缺少 Secret 和日志脱敏等，不连接真实微信 API；同文件还测试最终词库门禁、`deleteWechatDrafts` 和 `draft/delete` 请求 |
 | `raw/` | 运行时的采集材料、备用候选、漏洞材料、生成与审计的提示词/日志/结果及整改尝试文件，被 `.gitignore` 忽略，不进入仓库；失败时只按受限清单上传诊断 artifact |
 | `package.json`、`package-lock.json` | Node 24 依赖与脚本入口：`collect`、`collect:vulns`、`summarize`、`validate`、`audit`、`commit-state`、`wechat`、`test`、`sync-skills`；`wechat` 默认只保存草稿，另有 `--draft-only`、`--publish`、`--dry-run` 等脚本参数；依赖包含 `@deepseek-ai/dsh`、`@rbbtsn0w/wechat-markdown` 等 |
 
@@ -342,7 +345,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | 命令 | 做什么 | 是否离线、需要什么 |
 | --- | --- | --- |
 | `npm ci` | 按 `package-lock.json` 安装 Node 24 依赖 | 需要网络或 npm 缓存 |
-| `npm test` | 跑全部 217 项离线测试（`node --test tests/*.test.mjs`） | 离线；不调用模型、外部采集接口或微信 API |
+| `npm test` | 跑全部 236 项离线测试（`node --test tests/*.test.mjs`） | 离线；不调用模型、外部采集接口或微信 API |
 | `npm run collect` | 采集主清单候选和 `raw.reserves.frontier` / `raw.reserves.papers`，写入 `raw/<date>/raw.json`、`raw.md` | 需联网；读取 `GITHUB_TOKEN`（可选）、`REPORT_DATE` |
 | `npm run collect:vulns` | 采集漏洞候选和 `vulns.reserves`，写入 `raw/<date>/vulns.json`、`vulns.md` | 需联网；读取 `GITHUB_TOKEN`、`NVD_API_KEY`（可选）、`REPORT_DATE`、`NEWS_VULN_STATE_FILE` |
 | `npm run summarize` | 调用 DSH 按 `raw.meta.targetN` 写满 T 条主清单并按 `vulns.meta.targetN` 写满 M 条漏洞，写入报告 | 需要 `DEEPSEEK_API_KEY`（或 `DSH_TOKEN` 映射）和当天的 raw/vulns 材料 |
@@ -351,7 +354,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 | `node scripts/update-readme-index.mjs` | 按 `reports/YYYY-MM/*.md` 重写 README 顶部索引 | 离线；支持 `--readme`、`--reports-root` 或环境变量 |
 | `npm run commit-state` | 把报告最终采用的候选写入 `state/seen.json` 和 `state/vuln-seen.json` | 离线；需要报告、raw/vulns；应在 `validate` 与 `audit` 都通过后执行 |
 | `npm run sync-skills` | 按 `skills.lock.json` 同步 5 个上游技能 | 需要网络和 `git`；不接收 GitHub token |
-| `npm run wechat -- --dry-run --report <报告>` | 演练 Markdown 渲染、拆篇和草稿批次，写到 `.tmp/wechat-dry-run/` | 离线；不请求微信 API，不需要公众号凭据 |
+| `npm run wechat -- --dry-run --report <报告>` | 先过词库门禁，再演练 Markdown 渲染、拆篇和草稿批次，写到 `.tmp/wechat-dry-run/` | 离线；不请求微信 API，不需要公众号凭据 |
 | `npm run wechat -- --draft-only --report <报告>` | 真实调用微信接口保存到公众号草稿箱（`--draft-only` 也是默认行为） | 需要 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 和 Worker；非离线，只应在人工确认后使用 |
 
 日常发布由 GitHub Actions 完成，本地通常是离线测试、索引检查和排版演练：
@@ -368,8 +371,8 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 
 已验证的实测：
 
-- 2027-01-01 规则调整后在仓库根目录运行 `npm test`（`node --test tests/*.test.mjs`）：17 个测试文件、217 项测试全部通过，覆盖采集、动态权重排序、AI 相关性过滤、去重与 reserves、漏洞采集、校验、摘要裁剪、内容审计与自动整改（含词库硬性阻断、提示词遮蔽、干净备用候选预筛、两轮后过滤词库命中条目并按实际剩余条数发布、全部条目被过滤时按 0 条校验发布、中文词边界选项）、子进程环境白名单、工作流权限与 Secret 隔离、技能同步、README 索引和公众号草稿/第三方渲染 mock。
-- 同一天在 `pipelines/medical` 下运行 `node --test pipelines/medical/tests/*.test.mjs`：46 项医学线离线测试全部通过，覆盖发布时间排序、绑定候选的整稿审计、仅按涉政词库扫描与非涉政医学词放行、中文词边界不误伤长医学词、词库命中条目的代码删除、跳过不安全备用候选、干净补位与补位输出复扫、干净备用不足或全部删空时按实际条数（可为 0 条）审计发布、审计拒绝或无法消除的全局命中时失败关闭等；全部 mock DSH 与外部接口。
+- 2027-01-01 规则调整及公众号最终门禁重构后在仓库根目录运行 `npm test`（`node --test tests/*.test.mjs`）：20 个测试文件、236 项测试全部通过，覆盖采集、动态权重排序、AI 相关性过滤、去重与 reserves、漏洞采集、校验、摘要裁剪、内容审计与自动整改（含词库硬性阻断、提示词遮蔽、干净备用候选预筛、两轮后过滤词库命中条目并按实际剩余条数发布、全部条目被过滤时按 0 条校验发布、中文词边界选项）、历史报告清洗、公众号最终门禁、旧草稿删除、子进程环境白名单、工作流权限与 Secret 隔离、技能同步、README 索引和公众号草稿/第三方渲染 mock。
+- 同一天在 `pipelines/medical` 下运行 `node --test pipelines/medical/tests/*.test.mjs`：47 项医学线离线测试全部通过，覆盖发布时间排序、绑定候选的整稿审计、仅按涉政词库扫描与非涉政医学词放行、中文词边界不误伤长医学词、词库命中条目的代码删除、跳过不安全备用候选、干净补位与补位输出复扫、干净备用不足或全部删空时按实际条数（可为 0 条）审计发布、审计拒绝或无法消除的全局命中时失败关闭、草稿落库前最终词库门禁等；全部 mock DSH 与外部接口。
 - 上面这次 Actions 运行采集到 `targetN=100`（前沿 22 条、论文 77 条、GitHub 合集 1 条/20 个项目）和 50 条漏洞；摘要主提示词 237,964 字符、漏洞提示词 93,097 字符；最终报告 `reports/2026-12/2026_12_31.md` 为 57,061 字符、677 行，校验输出主清单 100/100、论文 74/77 篇（3 条链接协议/版本等价修正）、GitHub 20/20、漏洞 50/50、170 个链接且 `raw` 外链接 0，随后由提交 `44f97f7` 发布。
 - 审计：自动检查先通过结构校验与凭据扫描，并按所链接公告把 1 条漏洞标题的编号对齐（保留 CVE 与 GHSA）；当次历史运行中词库初筛命中的 14 个词/60 次只作线索、不自动判违规；当前规则已改为由代码读取同步词库全部 3696 个词条并逐词扫描，任一命中即硬性违规；前 2 轮整改后如果仍有命中，程序过滤命中的主清单/漏洞条目、重新编号并复扫，零命中且结构校验通过后按实际剩余条数发布，不再使用自造零容忍词表。AI 复审调用被模型安全审查拒绝（`CONTENT_REFUSED`），流水线按既定降级路径记录 `aiAuditStatus="refused"` 并继续，因此本次没有完整的 AI 语义复审结论，发布前应人工复核敏感条目。
 - 公众号草稿：`wechat` 任务用 Worker 转发成功获取稳定 token、上传封面，分 2 批保存 9 篇草稿（8+1，media_id 见运行日志），未调用自动发布；`48001` 仅来自旧的 `freepublish` 调用，草稿接口正常。
@@ -377,6 +380,7 @@ V1. [CVE-2026-1234 中文漏洞标题](公告原始链接)
 
 已知边界与尚未验证项：
 
-- 定时 cron 尚未自然触发验证；本版成功来自 `workflow_dispatch` 手动触发。定时触发是否按 GitHub 队列延迟执行，以仓库 Actions 页面为准。
+- 定时 cron 已在 2027-01-01 自然触发：Daily AI News 的 06:00 定时运行因队列延迟约 4 小时才执行，且当日报告已存在而跳过；Medical Daily Brief 的 07:00 运行在词边界修复前因误报失败，修复后由后续手动运行验证了 2027-01-02 构建和草稿链路。GitHub Actions 的 cron 延迟仍以 Actions 页面为准。
 - 本次 AI 审计未返回语义复审结论（见上）；词库扫描通过不等于所有软性敏感内容都已由人工判断。公众号草稿没有跨运行幂等，重复触发同日会重复创建草稿；正常流程在同日报告已存在时会跳过。
 - `docs/wechat-publishing.md` 开头已注明默认只保存草稿，后续自动发布/轮询章节仅适用于显式 `--publish` 的旧模式。更早运行（如 52797657447、52795214737、52818925499）的失败与修复只作为历史，不代表当前版本状态。
+- 2027-01-01 的公众号最终词库门禁、旧报告清洗 CLI、按 media_id 删除旧草稿和手动重发工作流刚完成离线测试；真实保存草稿链路需在提交后重新触发 Actions 验证。

@@ -13,6 +13,7 @@ import {
   buildDraftPayload,
   buildWechatArticles,
   buildWechatArticlesWithRenderer,
+  deleteWechatDrafts,
   forwardWechatRequest,
   publishWechatDrafts,
   publishWechatArticles,
@@ -91,6 +92,7 @@ function createWechatFetch({
 } = {}) {
   const calls = [];
   let draftCount = 0;
+  let deleteCount = 0;
   let submitCount = 0;
   let pollCount = 0;
   let currentPublishId = null;
@@ -172,6 +174,10 @@ function createWechatFetch({
         draftCount += 1;
         return jsonResponse({ media_id: `draft-media-${draftCount}` });
       }
+      case '/cgi-bin/draft/delete': {
+        deleteCount += 1;
+        return jsonResponse({ errcode: 0, errmsg: 'ok' });
+      }
       case '/cgi-bin/freepublish/submit': {
         submitCount += 1;
         currentPublishId = `publish-${submitCount}`;
@@ -223,7 +229,7 @@ function createWechatFetch({
     fetchImpl,
     calls,
     get counts() {
-      return { draftCount, submitCount, pollCount };
+      return { draftCount, deleteCount, submitCount, pollCount };
     },
   };
 }
@@ -777,7 +783,7 @@ test('超过 8 篇时自动拆成多个草稿与多个 publish_id，并全部轮
     ['https://mp.weixin.qq.com/s/mock-2'],
   ]);
 
-  assert.deepEqual(mock.counts, { draftCount: 2, submitCount: 2, pollCount: 2 });
+  assert.deepEqual(mock.counts, { draftCount: 2, deleteCount: 0, submitCount: 2, pollCount: 2 });
   const draftCalls = mock.calls.filter((call) => call.path === '/cgi-bin/draft/add');
   assert.deepEqual(
     draftCalls.map((call) => call.data.articles.length),
@@ -1442,7 +1448,7 @@ test('publishWechatArticles 在 direct:true 时显式直连，完整流程仍可
 });
 
 test('CLI 真实模式支持 WECHAT_PROXY_URL 覆盖，以及 WECHAT_DIRECT=1 显式直连', async () => {
-  const markdown = '# AI 每日简报｜2026-12-31\n\n## 今日要点\n\n- 代理与直连 CLI 测试\n';
+  const markdown = '# AI 每日简报｜2026-12-31\n\n## 今日要点\n\n- 转发与直连 CLI 测试\n';
   const customProxy = 'https://custom-wechat-proxy.example/relay';
 
   await withReportDir(markdown, async (cwd) => {
@@ -1537,4 +1543,120 @@ test('CLI 非法 WECHAT_PROXY_URL 明确失败、不发起 fetch、不输出 Sec
       assert.ok(!stdout.text().includes(secret));
     }
   });
+});
+
+test('词库门禁在任何微信接口调用前拦截命中文章，且日志与错误不泄露命中词', async () => {
+  const markdown = '# AI 每日简报｜2026-12-31\n\n## 今日要点\n\n- 测试禁词出现在正文。\n';
+  const article = makeArticle(markdown);
+  const mock = createWechatFetch();
+  const logs = [];
+  const entry = { term: '测试禁词', normalized: '测试禁词', ascii: false, files: ['测试词库.txt'] };
+  await assert.rejects(
+    () => publishWechatDrafts({
+      articles: [article],
+      appId: APP_ID,
+      appSecret: APP_SECRET,
+      coverPath,
+      lexiconEntries: [entry],
+      fetchImpl: mock.fetchImpl,
+      log: (line) => logs.push(String(line)),
+    }),
+    (error) => {
+      assert.equal(error.code, 'PUBLISH_LEXICON_GATE_FAILED');
+      assert.match(error.message, /发布前词库复核未通过（AI 每日简报）：发现 1 个词/);
+      assert.match(error.message, /已阻止上传，未调用微信接口/);
+      assert.ok(!error.message.includes('测试禁词'), '错误消息不得包含命中词');
+      assert.equal(error.publishGate.uniqueTerms, 1);
+      assert.deepEqual(error.publishGate.files, ['测试词库.txt']);
+      return true;
+    },
+  );
+  assert.equal(mock.calls.length, 0, '词库门禁未通过时不得调用任何微信接口');
+  assert.ok(!logs.join('\n').includes('测试禁词'), '日志不得包含命中词');
+  for (const secret of [TOKEN, APP_SECRET, APP_ID]) assert.ok(!logs.join('\n').includes(secret));
+});
+
+test('空词库配置会失败关闭，不调用任何微信接口', async () => {
+  const article = makeArticle();
+  const mock = createWechatFetch();
+  await assert.rejects(
+    () => publishWechatDrafts({
+      articles: [article],
+      appId: APP_ID,
+      appSecret: APP_SECRET,
+      coverPath,
+      lexiconEntries: [],
+      fetchImpl: mock.fetchImpl,
+    }),
+    /没有加载到任何词库词条，已阻止上传/,
+  );
+  assert.equal(mock.calls.length, 0);
+});
+
+test('deleteWechatDrafts 只调用 stable_token 与 draft/delete，逐条删除且不泄露凭据', async () => {
+  const ids = ['draft-old-1', 'draft-old-2'];
+  const mock = createWechatFetch();
+  const logs = [];
+  const result = await deleteWechatDrafts({
+    mediaIds: ids,
+    appId: APP_ID,
+    appSecret: APP_SECRET,
+    fetchImpl: mock.fetchImpl,
+    log: (line) => logs.push(String(line)),
+  });
+  assert.equal(result.deletedCount, 2);
+  assert.deepEqual(result.results.map((item) => item.mediaId), ids);
+  assert.deepEqual(
+    mock.calls.map((call) => call.path),
+    ['/cgi-bin/stable_token', '/cgi-bin/draft/delete', '/cgi-bin/draft/delete'],
+  );
+  assert.deepEqual(mock.calls.slice(1).map((call) => call.data), ids.map((mediaId) => ({ media_id: mediaId })));
+  assert.equal(mock.calls.some((call) => /draft\/add|freepublish/.test(call.path)), false);
+  assert.equal(mock.counts.draftCount, 0);
+  assert.equal(mock.counts.deleteCount, 2);
+  const logText = logs.join('\n');
+  for (const secret of [TOKEN, APP_SECRET, APP_ID]) assert.ok(!logText.includes(secret));
+  assert.ok(!/access_token=/i.test(logText));
+});
+
+test('deleteWechatDrafts 非法 media_id 在发起 fetch 前失败，部分失败会报告进度', async () => {
+  let fetchCalls = 0;
+  await assert.rejects(
+    () => deleteWechatDrafts({
+      mediaIds: ['bad id!'],
+      appId: APP_ID,
+      appSecret: APP_SECRET,
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        throw new Error('非法 media_id 不应调用 fetch');
+      },
+    }),
+    /media_id 格式不合法/,
+  );
+  assert.equal(fetchCalls, 0);
+
+  const mock = createWechatFetch({
+    custom: ({ parsed, call }) => {
+      if (parsed.pathname === '/cgi-bin/draft/delete' && call.data?.media_id === 'draft-old-2') {
+        return jsonResponse({ errcode: 40007, errmsg: 'invalid media_id' });
+      }
+      return undefined;
+    },
+  });
+  await assert.rejects(
+    () => deleteWechatDrafts({
+      mediaIds: ['draft-old-1', 'draft-old-2'],
+      appId: APP_ID,
+      appSecret: APP_SECRET,
+      fetchImpl: mock.fetchImpl,
+    }),
+    (error) => {
+      assert.match(error.message, /前 1\/2 个旧草稿已删除，后续删除失败/);
+      assert.equal(error.partialResults?.length, 1);
+      assert.equal(error.partialResults[0].mediaId, 'draft-old-1');
+      return true;
+    },
+  );
+  assert.equal(mock.calls.filter((call) => call.path === '/cgi-bin/draft/delete').length, 2);
+  assert.equal(mock.counts.deleteCount, 1);
 });

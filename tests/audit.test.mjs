@@ -9,6 +9,7 @@ import {
   buildRepairPrompt,
   extractRepairedMarkdown,
   filterReportAfterLexiconHits,
+  filterReportUntilClean,
   formatAuditMarkdown,
   lexiconHitsToFindings,
   loadLexiconEntries,
@@ -441,4 +442,41 @@ test('filterReportAfterLexiconHits 命中 GitHub 合集子项时整条合集删�
   assert.doesNotMatch(result.report, /github\.com\/trending|acme\/bad-repo|测试复核词/);
   assert.match(result.report, /没有合格且未读的漏洞候选/);
   assert.match(result.report, /主清单按实际收录 1 条；词库复核后过滤 1 条/);
+});
+
+test('filterReportUntilClean 反复清除重新编号后新产生的词库命中，并把累计删除数写入说明', () => {
+  const entries = [{ term: '2', normalized: '2', ascii: true, files: ['x.txt'] }];
+  const raw = { meta: { targetN: 3, reportDate: '2026-12-31' }, frontier: [], papers: [], githubTop20: [] };
+  const vulns = { meta: { targetN: 0 }, vulns: [] };
+  const report = [
+    '# AI 每日简报｜2026-12-31',
+    '',
+    '1. [第一条](https://example.com/1)',
+    '   正文一。',
+    '',
+    '2. [第二条](https://example.com/2)',
+    '   正文二。',
+    '',
+    '3. [第三条](https://example.com/3)',
+    '   正文三。',
+    '',
+    '> 数据说明：2026-12-31；主清单共 3 条。',
+    '',
+    '## 漏洞情报',
+    '',
+    '没有合格且未读的漏洞候选。',
+    '',
+    '> 数据说明：2026-12-31；本日漏洞情报 0 条。',
+    '',
+  ].join('\n');
+  const result = filterReportUntilClean(report, entries, { date: '2026-12-31', raw, vulns });
+  assert.equal(result.filtered.mainBefore, 3);
+  assert.equal(result.filtered.mainAfter, 1);
+  assert.equal(result.filtered.mainDropped, 2);
+  assert.ok(result.filtered.rounds >= 2);
+  assert.equal(scanReportForLexicon(result.report, entries).uniqueTerms, 0);
+  assert.match(result.report, /^1\. \[第一条\]/m);
+  assert.doesNotMatch(result.report, /^2\. /m);
+  assert.match(result.report, /主清单经词库复核删除未通过条目/);
+  assert.doesNotMatch(result.report, /过滤 2 条/);
 });

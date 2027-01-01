@@ -13,6 +13,12 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { renderMarkdownToWechat } from '@rbbtsn0w/wechat-markdown';
+import {
+  AI_PUBLISH_LABEL,
+  assertPublishArticlesClean,
+  formatPublishGatePass,
+  loadAiPublishLexicon,
+} from './lib/publish-gate.mjs';
 
 export const MAX_CONTENT_CHARS = 20000;
 export const DEFAULT_MAX_HTML_CHARS = 18000;
@@ -1936,9 +1942,19 @@ export async function publishWechatArticles(options = {}) {
     sleepImpl = defaultSleep,
     log = () => {},
     timeoutMs = 30000,
+    lexiconEntries,
+    publishGateLabel = AI_PUBLISH_LABEL,
+    chineseWordBoundary = false,
   } = options;
 
   validateArticles(articles);
+  const gateEntries = Array.isArray(lexiconEntries)
+    ? lexiconEntries
+    : (await loadAiPublishLexicon()).entries;
+  const publishGate = assertPublishArticlesClean(articles, gateEntries, {
+    label: publishGateLabel,
+    chineseWordBoundary,
+  });
   if (typeof appId !== 'string' || !appId.trim()) {
     throw new WechatError('缺少环境变量 WECHAT_APP_ID（请配置 GitHub Actions Secret）。');
   }
@@ -1964,6 +1980,7 @@ export async function publishWechatArticles(options = {}) {
   const safeLog = (message) => {
     if (typeof log === 'function') log(redactSensitive(message, secrets));
   };
+  safeLog(formatPublishGatePass(publishGate));
   safeLog(
     useDirect
       ? '使用直连微信 API 模式（已显式设置 WECHAT_DIRECT=1 或 direct:true，绕过代理）。'
@@ -2120,8 +2137,18 @@ export async function publishWechatDrafts(options = {}) {
     fetchImpl = globalThis.fetch,
     log = () => {},
     timeoutMs = 30000,
+    lexiconEntries,
+    publishGateLabel = AI_PUBLISH_LABEL,
+    chineseWordBoundary = false,
   } = options;
   validateArticles(articles);
+  const gateEntries = Array.isArray(lexiconEntries)
+    ? lexiconEntries
+    : (await loadAiPublishLexicon()).entries;
+  const publishGate = assertPublishArticlesClean(articles, gateEntries, {
+    label: publishGateLabel,
+    chineseWordBoundary,
+  });
   if (typeof appId !== 'string' || !appId.trim()) {
     throw new WechatError('缺少环境变量 WECHAT_APP_ID（请配置 GitHub Actions Secret）。');
   }
@@ -2142,6 +2169,7 @@ export async function publishWechatDrafts(options = {}) {
   const safeLog = (message) => {
     if (typeof log === 'function') log(redactSensitive(message, secrets));
   };
+  safeLog(formatPublishGatePass(publishGate));
   safeLog(
     useDirect
       ? '使用直连微信 API 模式（已显式设置 WECHAT_DIRECT=1 或 direct:true，绕过代理）。'
@@ -2227,6 +2255,102 @@ export async function publishWechatDrafts(options = {}) {
   }
   safeLog(`草稿保存完成：共 ${articles.length} 篇，${batches.length} 个批次；未执行发布。`);
   return { articleCount: articles.length, batchCount: batches.length, results };
+}
+
+function normalizeDraftMediaIds(input) {
+  const chunks = Array.isArray(input) ? input : [input];
+  const values = chunks
+    .flatMap((chunk) => (typeof chunk === 'string' ? chunk.split(/[\s,，;；]+/) : []))
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const ids = [...new Set(values)];
+  if (ids.some((id) => !/^[A-Za-z0-9_=-]{8,512}$/.test(id))) {
+    throw new WechatError('草稿 media_id 格式不合法；只接受字母、数字、下划线、连字符和等号。');
+  }
+  return ids;
+}
+
+/**
+ * Delete existing WeChat drafts by media_id. Used by the resend workflow to
+ * replace drafts created before the publish gate existed. Only calls
+ * stable_token and draft/delete.
+ */
+export async function deleteWechatDrafts(options = {}) {
+  const {
+    mediaIds,
+    appId,
+    appSecret,
+    direct = false,
+    proxyUrl = DEFAULT_WECHAT_PROXY_URL,
+    fetchImpl = globalThis.fetch,
+    log = () => {},
+    timeoutMs = 30000,
+  } = options;
+  const ids = normalizeDraftMediaIds(mediaIds);
+  if (ids.length === 0) return { deletedCount: 0, results: [] };
+  if (typeof appId !== 'string' || !appId.trim()) {
+    throw new WechatError('缺少环境变量 WECHAT_APP_ID（请配置 GitHub Actions Secret）。');
+  }
+  if (typeof appSecret !== 'string' || !appSecret.trim()) {
+    throw new WechatError('缺少环境变量 WECHAT_APP_SECRET（请配置 GitHub Actions Secret）。');
+  }
+  if (typeof fetchImpl !== 'function') {
+    throw new WechatError('当前运行环境没有可用的 fetch，请使用 Node.js 18 或更高版本。');
+  }
+  const useDirect = direct === true;
+  const normalizedProxyUrl = useDirect ? null : normalizeProxyUrl(proxyUrl);
+  const normalizedAppId = appId.trim();
+  const normalizedAppSecret = appSecret.trim();
+  const secrets = [normalizedAppId, normalizedAppSecret].filter(Boolean);
+  const safeLog = (message) => {
+    if (typeof log === 'function') log(redactSensitive(message, secrets));
+  };
+  const results = [];
+  let token = '';
+  try {
+    token = await fetchStableToken({
+      appId: normalizedAppId,
+      appSecret: normalizedAppSecret,
+      direct: useDirect,
+      proxyUrl: normalizedProxyUrl,
+      fetchImpl,
+      timeoutMs,
+      secrets,
+      log: safeLog,
+    });
+    secrets.push(token);
+    for (const mediaId of ids) {
+      safeLog(`正在删除旧草稿（media_id=${mediaId}）…`);
+      await forwardWechatRequest({
+        step: '删除旧草稿（draft/delete）',
+        url: `${WECHAT_API_BASE}/cgi-bin/draft/delete?access_token=${encodeURIComponent(token)}`,
+        method: 'POST',
+        data: { media_id: mediaId },
+        direct: useDirect,
+        proxyUrl: normalizedProxyUrl,
+        fetchImpl,
+        timeoutMs,
+        secrets,
+      });
+      results.push({ mediaId, deleted: true });
+      safeLog(`旧草稿已删除（media_id=${mediaId}）。`);
+    }
+  } catch (error) {
+    const safeMessage = redactSensitive(error instanceof Error ? error.message : String(error), secrets);
+    const wrapped = new WechatError(
+      results.length > 0
+        ? `前 ${results.length}/${ids.length} 个旧草稿已删除，后续删除失败：${safeMessage}`
+        : safeMessage,
+      {
+        code: error instanceof WechatError ? error.code : null,
+        transient: error instanceof WechatError ? error.transient : false,
+      },
+    );
+    if (results.length > 0) wrapped.partialResults = results;
+    throw wrapped;
+  }
+  safeLog(`旧草稿删除完成：共 ${results.length} 个。`);
+  return { deletedCount: results.length, results };
 }
 
 const CLI_USAGE = `用法：node scripts/wechat-publish.mjs [选项]
@@ -2470,6 +2594,11 @@ export async function runCli(argv = process.argv.slice(2), runtime = {}) {
       maxHtmlChars: DEFAULT_MAX_HTML_CHARS,
     });
     const batches = batchArticles(articles, MAX_ARTICLES_PER_DRAFT);
+    const publishLexicon = await loadAiPublishLexicon();
+    const publishGate = assertPublishArticlesClean(articles, publishLexicon.entries, {
+      label: AI_PUBLISH_LABEL,
+    });
+    writeOut(formatPublishGatePass(publishGate));
 
     if (options.dryRun) {
       const outputDir = path.join(cwd, '.tmp', 'wechat-dry-run');
@@ -2527,6 +2656,8 @@ export async function runCli(argv = process.argv.slice(2), runtime = {}) {
         pollAttempts: options.pollAttempts,
         pollIntervalMs: options.pollIntervalMs,
         log: (line) => writeOut(`[wechat] ${line}`),
+        lexiconEntries: publishLexicon.entries,
+        publishGateLabel: AI_PUBLISH_LABEL,
       });
       writeOut(`发布完成：共 ${result.articleCount} 篇，${result.batchCount} 个批次。`);
       for (const item of result.results) {
@@ -2547,6 +2678,8 @@ export async function runCli(argv = process.argv.slice(2), runtime = {}) {
         proxyUrl,
         fetchImpl: runtime.fetchImpl ?? globalThis.fetch,
         log: (line) => writeOut(`[wechat] ${line}`),
+        lexiconEntries: publishLexicon.entries,
+        publishGateLabel: AI_PUBLISH_LABEL,
       });
       writeOut(`草稿已保存到公众号草稿箱：共 ${result.articleCount} 篇，${result.batchCount} 个批次；未自动发布，请在后台检查后手动发布。`);
       for (const item of result.results) {

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workflowText = await fs.readFile(path.join(ROOT, '.github', 'workflows', 'daily.yml'), 'utf8');
+const resendWorkflowText = await fs.readFile(path.join(ROOT, '.github', 'workflows', 'wechat-resend.yml'), 'utf8');
 
 function jobs() {
   const buildStart = workflowText.indexOf('\n  build:\n');
@@ -93,4 +94,50 @@ test('公众号草稿步骤只在审计通过的构建成功且发布后运行�
   assert.doesNotMatch(build, /secrets\.APPID|secrets\.APPSECRET/);
   const wechatSecrets = [...wechat.matchAll(/secrets\.(APPID|APPSECRET)/g)].map((match) => match[1]);
   assert.deepEqual(wechatSecrets.sort(), ['APPID', 'APPSECRET']);
+});
+
+test('手动重发先清洗并提交干净报告，再按最小权限删除旧草稿和保存新草稿', () => {
+  assert.match(resendWorkflowText, /^permissions:\n  contents: write$/m);
+  const order = [
+    'Check out main',
+    'Resolve report path',
+    'Clean lexical hits from report and rescan',
+    'Commit and push cleaned report',
+    'Delete superseded WeChat drafts',
+    'Save cleaned report to WeChat drafts',
+  ];
+  const positions = order.map((name) => resendWorkflowText.indexOf(`      - name: ${name}\n`));
+  assert.ok(positions.every((value) => value > 0), '重发工作流步骤缺失');
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions, '重发必须先清洗并提交报告，再删除旧草稿和保存新草稿');
+
+  const checkout = step(resendWorkflowText, 'Check out main');
+  assert.match(checkout, /persist-credentials: false/);
+
+  const clean = step(resendWorkflowText, 'Clean lexical hits from report and rescan');
+  assert.match(clean, /node scripts\/clean-report\.mjs --report "\$REPORT_PATH" --date "\$REPORT_DATE"/);
+  assert.doesNotMatch(clean, /secrets\./);
+
+  const commit = step(resendWorkflowText, 'Commit and push cleaned report');
+  assert.match(commit, /GITHUB_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+  assert.match(commit, /git add -- "\$REPORT_PATH"/);
+  assert.match(commit, /git push origin HEAD:main/);
+  assert.match(commit, /trap 'git remote set-url origin/);
+  assert.doesNotMatch(commit, /secrets\.(APPID|APPSECRET|DSH_TOKEN|NVD_API_KEY)/);
+
+  const remove = step(resendWorkflowText, 'Delete superseded WeChat drafts');
+  assert.match(remove, /if: \$\{\{ inputs\.delete_media_ids != '' \}\}/);
+  assert.match(remove, /node scripts\/wechat-delete-drafts\.mjs --media-ids "\$DELETE_MEDIA_IDS"/);
+  assert.match(remove, /WECHAT_APP_ID: \$\{\{ secrets\.APPID \}\}/);
+  assert.match(remove, /WECHAT_APP_SECRET: \$\{\{ secrets\.APPSECRET \}\}/);
+  assert.doesNotMatch(remove, /GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY/);
+
+  const save = step(resendWorkflowText, 'Save cleaned report to WeChat drafts');
+  assert.match(save, /node scripts\/wechat-publish\.mjs --draft-only --report "\$REPORT_PATH"/);
+  assert.match(save, /WECHAT_APP_ID: \$\{\{ secrets\.APPID \}\}/);
+  assert.match(save, /WECHAT_APP_SECRET: \$\{\{ secrets\.APPSECRET \}\}/);
+  assert.doesNotMatch(save, /GITHUB_TOKEN|DSH_TOKEN|NVD_API_KEY/);
+
+  const allSecrets = [...resendWorkflowText.matchAll(/secrets\.(GITHUB_TOKEN|APPID|APPSECRET|DSH_TOKEN|NVD_API_KEY)/g)].map((match) => match[1]);
+  assert.deepEqual(allSecrets.sort(), ['APPID', 'APPID', 'APPSECRET', 'APPSECRET', 'GITHUB_TOKEN'].sort());
+  assert.doesNotMatch(resendWorkflowText, /run:.*\$\{\{\s*secrets\./);
 });

@@ -2,9 +2,11 @@
 
 > **当前默认只保存到草稿箱。** `scripts/wechat-publish.mjs` 默认与 GitHub Actions 都使用 `--draft-only`，只调用稳定 token、上传封面和 `draft/add`，不调用 `freepublish/submit`，也不轮询发布。本文中涉及自动发布、`freepublish` 权限、轮询和发布终态的说明仅适用于显式传入 `--publish` 的旧模式。
 >
-> **发布前必须先通过内容审计与主题相关性复核。** 本脚本只负责把已经审计过的 Markdown 日报排版、拆篇并提交微信公众号，不会判断内容是否属于 AI/科技，也不会自动删除无关条目、修正事实错误或检查版权。上游报告若混入无关科技/非 AI 内容或未通过审计，脚本仍会原样排版提交草稿。账号运营安全优先：审计规则和门禁未确认可靠前，请只在草稿箱中人工检查后再发布。
+> **保存草稿前有代码词库门禁。** `scripts/wechat-publish.mjs` 在渲染前以及每次调用草稿接口前，用 `scripts/lib/publish-gate.mjs` 按主日报全部词库扫描最终文章的标题、摘要、正文 HTML、原文链接等字段，任一命中就失败，不调用任何微信接口。它不会自动删除命中内容，也不会判断内容是否属于 AI/科技或修正事实错误；需要清洗已有报告时，应先运行 `scripts/clean-report.mjs` 或使用 `WeChat Resend Draft` 工作流。
+>
+> **手动重发先清洗。** `WeChat Resend Draft` 会先运行 `scripts/clean-report.mjs` 删除报告中的词库命中条目、重新编号、复扫并提交回 `main`；提交成功后，可按传入的 `delete_media_ids` 删除旧草稿，再保存清洗后的报告。旧版“不检查词库直接重发”的工作流已被替换，旧文档不再适用。
 
-本说明对应 `scripts/wechat-publish.mjs`。工作流中的 `wechat` job 已由仓库维护者配置；本脚本不修改工作流、采集、总结或审计代码。
+本说明对应 `scripts/wechat-publish.mjs`、`scripts/lib/publish-gate.mjs`、`scripts/clean-report.mjs` 与 `scripts/wechat-delete-drafts.mjs`。工作流中的 `wechat` job 已由仓库维护者配置；脚本本身不修改工作流、采集、总结或审计代码。
 
 ## 1. 自动化与仍需手工完成的事项
 
@@ -14,14 +16,17 @@
 | 获取稳定版 `access_token` | 自动 | `POST /cgi-bin/stable_token` |
 | 上传封面素材 | 自动 | `POST /cgi-bin/material/add_material?type=image`，multipart 字段名 `media` |
 | 创建草稿 | 自动 | `POST /cgi-bin/draft/add`，每批最多 8 篇 |
+| 最终词库门禁 | 自动 | 渲染前后都会扫描最终文章；命中则失败，不进入 `draft/add` 或 `freepublish/submit` |
+| 清洗历史报告 | 自动（仅手动重发或单独运行 `clean-report.mjs`） | 删除词库命中的主清单/漏洞/合集条目，重编号、复扫并校验；`WeChat Resend Draft` 会把结果提交回 `main` |
+| 删除旧草稿 | 自动（仅手动重发显式传入 `delete_media_ids`） | `POST /cgi-bin/draft/delete`；不自动猜测或清理未指定的草稿 |
 | 提交发布并轮询结果 | 自动 | `POST /cgi-bin/freepublish/submit`，再轮询 `POST /cgi-bin/freepublish/get` |
-| 撤稿、改稿、删除已发布文章 | 未实现 | 失败或内容有误时到公众号后台人工处理 |
+| 撤稿、改稿、删除已发布文章 | 未实现 | 仅支持按 media_id 删除草稿；已发布文章需到公众号后台人工处理 |
 | 设置“AI日报”合集/标签 | **不能自动，需后台手动** | 官方 `draft/add` 文档没有合集字段，未发现官方文章合集设置 API；发布后到后台手动加入合集 |
 | 原创声明、赞赏 | **不能自动，需后台手动** | 官方 `draft/add` 文档没有原创或赞赏字段；不要在未声明情况下对外称“已自动声明原创” |
 | 留言功能 | **未自动设置，待后台核实** | 官方留言接口文档面向“已群发文章”；本脚本不发送留言开关字段，自动发布后能否在后台开启留言需实测 |
 | 自定义菜单 | 未包含在本脚本 | 自定义菜单有官方创建接口，但属于账号菜单配置，不是给某篇文章分类，本脚本不调用 |
 | 群发/消息推送 | 未实现 | 发布接口与群发接口是两套能力，详见第 7 节 |
-| 内容审计、合规审核、版权判断 | **不在本脚本范围** | 由上游审计/人工流程负责，脚本不能替代 |
+| 内容审计、合规审核、版权判断 | **只有最终词库门禁在本脚本；其余不在本脚本范围** | 上游内容审计/人工流程负责语义合规、事实和版权；脚本不能替代，也不自动修改文章 |
 
 ## 2. 账号与接口权限
 
@@ -80,10 +85,10 @@ Worker 成功时返回上游 JSON（HTTP 状态可能透传），失败时返回
 当前 `.github/workflows/daily.yml` 的 `wechat` job 在日报生成、审计和提交成功后运行（仅当本次生成了新日报），执行：
 
 ```bash
-node scripts/wechat-publish.mjs --report "$REPORT_FILE"
+node scripts/wechat-publish.mjs --draft-only --report "$REPORT_FILE"
 ```
 
-它读取两个 GitHub Actions Secrets，名称必须与工作流一致：
+脚本会先按主日报全部词库扫描最终文章，命中即失败且不调用微信接口。它读取两个 GitHub Actions Secrets，名称必须与工作流一致：
 
 | Actions Secret 名称 | 工作流中的环境变量 | 来源 |
 | --- | --- | --- |
@@ -92,7 +97,15 @@ node scripts/wechat-publish.mjs --report "$REPORT_FILE"
 
 配置路径：GitHub 仓库 → Settings → Secrets and variables → Actions → Repository secrets。不要把 Secret 写进仓库存档、`.env`、Issue、PR 或日志；`APPID` 不是秘密但建议按工作流约定一起放 Secret。工作流已传入默认 `WECHAT_PROXY_URL` 和新的 `REPORT_DATE`、`REPORT_FILE`。
 
-定时与触发由工作流负责（当前 cron 为 UTC 22:00，即北京时间次日 06:00；以仓库实际工作流为准）。本脚本不修改工作流。发布失败时 Actions job 会标红；此时先看日志中的中文错误提示和批次进度，再到公众号后台核对，不要直接反复重跑。
+`.github/workflows/wechat-resend.yml`（`WeChat Resend Draft`）是手动触发的重发流程：
+
+1. 解析 `report_path` 或 `date`（都为空时用上海当天），检出 `main`。
+2. 运行 `scripts/clean-report.mjs` 清洗报告中的词库命中条目；若仍有残留命中或结构校验失败，流程在提交前失败。
+3. 把清洗后的报告提交回 `main`（带 `contents: write` 和 `secrets.GITHUB_TOKEN`），并做一次 `git diff --quiet` 防止覆盖并发改动。
+4. 如果输入了 `delete_media_ids`，调用 `scripts/wechat-delete-drafts.mjs --media-ids "$DELETE_MEDIA_IDS"` 删除旧草稿。
+5. 调用 `scripts/wechat-publish.mjs --draft-only --report "$REPORT_PATH"` 做最终词库门禁并保存新草稿。
+
+这个工作流不会自动采集、调用 DSH 或运行离线测试。定时与触发由工作流负责（当前 cron 为 UTC 22:00，即北京时间次日 06:00；以仓库实际工作流为准，GitHub Actions 的 cron 可能延迟执行）。脚本本身不修改工作流。发布失败时 Actions job 会标红；此时先看日志中的中文错误提示和批次进度，再到公众号后台核对，不要直接反复重跑。
 
 ## 5. 本地演练与 CLI
 
@@ -100,15 +113,21 @@ node scripts/wechat-publish.mjs --report "$REPORT_FILE"
 
 ```powershell
 # 在 D:\Projects\news\news 下执行；无需配置 Secret
-npm run wechat -- --dry-run --report reports/2026-12/2026_12_31.md
+npm run wechat -- --dry-run --report reports/2027-01/2027_01_01.md
 ```
 
-`--dry-run` 不调用 fetch、不上传封面、不写任何线上状态；它把每篇 HTML 与 `manifest.json` 写到 `.tmp/wechat-dry-run/`，并在 stdout 输出拆分篇数、批次、标题、HTML 字符数和摘要字数。这是唯一会写本地文件的模式；`.tmp/` 已在 `.gitignore` 中。
+`--dry-run` 不调用 fetch、不上传封面、不写任何线上状态；它先过词库门禁，再把每篇 HTML 与 `manifest.json` 写到 `.tmp/wechat-dry-run/`，并在 stdout 输出拆分篇数、批次、标题、HTML 字符数和摘要字数。这是唯一会写本地文件的模式；`.tmp/` 已在 `.gitignore` 中。报告有词库命中时，演练也会失败。
 
-如果没有 `reports/` 文件，可先用备份日报演练，例如：
+也可查看历史报告清洗结果；`--check` 只检查、不改文件，不加时才会就地改写报告并复核：
 
 ```powershell
-npm run wechat -- --dry-run --report .tmp/pre-audit-backup/reports/2026-12/2026_12_31.md
+node scripts/clean-report.mjs --report reports/2027-01/2027_01_01.md --check
+```
+
+删除旧草稿（仅删除明确给出的 ID；加 `--dry-run` 只打印计划）：
+
+```powershell
+node scripts/wechat-delete-drafts.mjs --media-ids "MEDIA_ID_1,MEDIA_ID_2" --dry-run
 ```
 
 ### 5.2 真实发布（会消耗草稿/发布接口额度）
@@ -116,7 +135,7 @@ npm run wechat -- --dry-run --report .tmp/pre-audit-backup/reports/2026-12/2026_
 ```powershell
 $env:WECHAT_APP_ID = "你的 AppID"
 $env:WECHAT_APP_SECRET = "你的 AppSecret"
-npm run wechat -- --report reports/2026-12/2026_12_31.md
+npm run wechat -- --draft-only --report reports/2027-01/2027_01_01.md
 ```
 
 也可直接运行 `node scripts/wechat-publish.mjs ...`。不传 `--report` 时，脚本优先用 `REPORT_DATE`，否则按报告文件名或北京时间当天拼出 `reports/YYYY-MM/YYYY_MM_DD.md`。默认作者为“小崔”。
@@ -124,6 +143,7 @@ npm run wechat -- --report reports/2026-12/2026_12_31.md
 | 选项 / 环境变量 | 说明 |
 | --- | --- |
 | `--report <path>` | 指定已审计的 Markdown 日报路径 |
+| `--draft-only` | 只保存草稿（默认行为，显式写出用于避免误用 `--publish`） |
 | `--dry-run` | 只生成本地 HTML 和清单，不访问网络 |
 | `--poll-attempts <n>` | 发布状态最多查询次数，默认 60 |
 | `--poll-interval-ms <ms>` | 两次查询间隔，默认 5000ms（每批默认最多等待约 5 分钟） |
@@ -170,7 +190,8 @@ npm run wechat -- --report reports/2026-12/2026_12_31.md
 
 ## 8. 幂等、失败处理与重试
 
-- **脚本没有跨运行去重**：重复执行同一份报告会再次创建草稿并提交发布，可能产生重复文章/重复草稿；`draft/add` 和 `freepublish/submit` 也没有可用于此场景的幂等键。提交前务必确认本次报告尚未发布。
+- **脚本没有跨运行去重**：重复执行同一份报告会再次创建草稿（或显式 `--publish` 时再次提交发布），可能产生重复文章/重复草稿；`draft/add` 和 `freepublish/submit` 也没有可用于此场景的幂等键。需要替换旧草稿时，由操作者在 `WeChat Resend Draft` 的 `delete_media_ids` 中明确列出旧 ID，或使用 `wechat-delete-drafts.mjs` 手动删除；脚本不会自动猜测哪些草稿需要删除。
+- **词库门禁失败时**：`wechat-publish.mjs` 在渲染前或调用草稿接口前发现命中就会报错退出，不调用 `stable_token`、`uploadimg`、`draft/add` 或 `freepublish/submit`。应先用 `clean-report.mjs` 清洗报告并提交，再重发；不要跳过门禁。
 - **自动重试范围有限**：只有轮询 `freepublish/get` 遇到临时网络/上游临时错误时会在本次运行内重试。获取 token、上传封面、`draft/add`、`freepublish/submit` 失败会直接停止，不会自动重试，以免在请求可能已被微信受理时重复创建。
 - **终态处理**：`publish_status=0` 成功；`1` 继续轮询；`2` 原创声明失败、`3` 常规失败、`4` 平台审核失败、`5` 被删除、`6` 系统封禁，均为失败并退出。输出包含 `publish_id`、`fail_idx`（如有）和可操作建议；状态码 5/6 发生在发布成功之后，需后台处理。
 - **轮询超时**：默认 60 次 × 5 秒，超时报错并提示任务可能仍在处理；**不要直接重跑**，先到公众号后台核对。
@@ -181,7 +202,7 @@ npm run wechat -- --report reports/2026-12/2026_12_31.md
 
 - **账号安全**：不要在本地、CI 日志、Issue、PR、聊天记录中粘贴 AppSecret 或 access_token；如果曾泄露，立即在公众平台重置 AppSecret 并更新 Actions Secret。脚本脱敏不能防止运行环境本身被入侵或 Worker 侧记录日志。
 - **代理信任**：Worker 会接触 AppSecret 与 access_token；只使用自己控制的 Worker，确认域名、部署者和日志策略。脚本拒绝非 HTTPS、带凭据或带查询参数的代理 URL，并拒绝转发到非 `api.weixin.qq.com` 的目标。
-- **内容与版权**：日报中的新闻摘要、论文、漏洞信息必须经过上游审计与版权合规检查；本脚本不抓取、不改写、不核实事实，也不自动声明原创或赞赏。账号运营安全取决于内容质量与合规，审计未通过时不要开启自动发布。
+- **内容与版权**：日报中的新闻摘要、论文、漏洞信息必须经过上游审计与版权合规检查；本脚本只做词库门禁，不抓取、不改写、不核实事实、不自动删除正文片段，也不自动声明原创或赞赏。账号运营安全取决于内容质量与合规，审计未通过时不要开启自动发布。
 - **审核与平台规则**：发布后可能遇到平台审核不通过（状态 4）、删除（5）、封禁（6）；需按平台规则处理。不要用脚本绕过审核、伪造原创或群发权限。
 - **额度与频率**：草稿、发布、素材上传、稳定 token 均有接口配额/频率限制；一次日报通常 1 批（最多 8 篇），但重复运行或大批量会增加消耗。错误 `45009` 表示频率/额度超限，应按提示和后台配额处理。
 - **手动项**：合集、原创、赞赏、留言、菜单等如未自动完成，必须在后台补齐；本说明和脚本不会伪造这些状态。
@@ -190,8 +211,10 @@ npm run wechat -- --report reports/2026-12/2026_12_31.md
 
 ```powershell
 node --test tests/wechat-publish.test.mjs
+node --test tests/publish-gate.test.mjs tests/wechat-delete-drafts.test.mjs
+node --test tests/clean-report.test.mjs tests/workflow-security.test.mjs
 npm test
 node scripts/wechat-publish.mjs --help
 ```
 
-测试全部使用 mock fetch，不访问真实微信 API；覆盖 Markdown 转义/拆分、8 篇分批、代理 GET/POST/UPLOAD、代理错误与非法地址、直连模式、发布轮询成功/失败/超时、CLI dry-run、Secret 缺失和脱敏。真实发布前请先 `--dry-run`，再按第 4 节确认 Actions Secrets 与 Worker/IP 白名单。
+测试全部使用 mock fetch，不访问真实微信 API；覆盖 Markdown 转义/拆分、8 篇分批、代理 GET/POST/UPLOAD/DELETE、代理错误与非法地址、直连模式、发布轮询成功/失败/超时、CLI dry-run、Secret 缺失和脱敏，以及最终词库门禁、旧草稿删除、历史报告清洗和工作流权限/步骤顺序。真实发布前请先 `--dry-run`，再按第 4 节确认 Actions Secrets 与 Worker/IP 白名单。本次重构的清洗、删除、门禁和重发工作流目前只完成离线 mock 测试，尚未在真实微信账号上重新运行；真实重跑以 Actions 运行记录为准。

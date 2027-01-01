@@ -43,9 +43,10 @@
         3,
         4
       ],
-      "status": "in_flight",
-      "draftMediaId": null,
-      "startedAt": "2027-01-01T03:54:06.138Z"
+      "status": "done",
+      "draftMediaId": "EeIRJU8bAcAjJPhLl5M7Jq6dGtNl_N4UrK0NZcweFVyZ3ju1-eiQqJFbY4JiKTYO",
+      "startedAt": "2027-01-01T03:54:06.138Z",
+      "finishedAt": "2027-01-01T03:54:15.560Z"
     }
   ]
 }

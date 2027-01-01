@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { ROOT } from '../lib/common.mjs';
 import { DshRefusalError } from '../lib/dsh.mjs';
-import { loadMedicalPolicy } from '../lib/policy.mjs';
+import { loadMedicalLexicon, loadMedicalPolicy } from '../lib/policy.mjs';
 import {
   auditAndFinalize,
   candidateIsCleanForRefill,
@@ -607,6 +607,36 @@ test('summarizeMedical masks only political lexicon terms when building prompts'
     assert.ok(!promptSeen.includes('测试涉政词'));
     assert.ok(promptSeen.includes('【词库命中已遮蔽】'));
     assert.equal(result.summary.items.length, 1);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('涉政词库的短词不误伤长医学词，单独的涉政词仍会被拦截', async () => {
+  const root = await tempPipeline();
+  try {
+    const vocabulary = path.join(root, '.dsh', 'skills', 'sensitive-lexicon', 'Vocabulary');
+    await fs.writeFile(path.join(vocabulary, '政治类型.txt'), '核蛋\n', 'utf8');
+    const { entries } = await loadMedicalLexicon(root);
+    assert.equal(scanPolicy('报告提到核蛋。', [candidate], entries).lexicon.totalOccurrences, 1);
+    assert.equal(scanPolicy('报告提到核蛋白。', [candidate], entries).lexicon.totalOccurrences, 0);
+    const item = { ...validItem, summary: `${validItem.summary}研究对象是核蛋白。` };
+    const result = await auditAndFinalize({
+      date: DATE,
+      summary: { items: [item] },
+      candidates: [candidate],
+      reserves: [],
+      root,
+      env: { DEEPSEEK_API_KEY: 'test-key' },
+      dsh: async (prompt) => fakeAudit(prompt),
+      rawDir: path.join(root, 'raw', 'medical', DATE, 'audit'),
+      logger: () => {},
+    });
+    assert.deepEqual(result.record.itemIds, ['c1']);
+    assert.equal(result.record.remediation.deleted, 0);
+    assert.ok(result.report.includes('核蛋白'));
+    const verified = await verifyPublishedReport({ date: DATE, root });
+    assert.ok(verified.report.includes('核蛋白'));
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

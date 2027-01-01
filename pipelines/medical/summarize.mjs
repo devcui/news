@@ -10,14 +10,13 @@ import {
   writeJsonFile,
 } from './lib/common.mjs';
 import { callDsh, isDshRefusal } from './lib/dsh.mjs';
-import { loadMedicalLexicon } from './lib/policy.mjs';
+import { loadMedicalLexicon, maskMedicalLexicon } from './lib/policy.mjs';
 import { validateSummary } from './validate.mjs';
-import { maskLexiconHits } from '../../scripts/lib/sensitive-lexicon.mjs';
 
 const MAX_PROMPT_ATTEMPTS = 3;
 
 export function promptCandidates(candidates, lexiconEntries = []) {
-  const maskText = (value) => maskLexiconHits(String(value ?? ''), lexiconEntries);
+  const maskText = (value) => maskMedicalLexicon(String(value ?? ''), lexiconEntries);
   return candidates.map((candidate) => ({
     id: candidate.id,
     kind: candidate.kind,
@@ -25,7 +24,7 @@ export function promptCandidates(candidates, lexiconEntries = []) {
     title: maskText(candidate.title),
     url: maskText(candidate.url),
     publishedAt: candidate.publishedAt,
-    material: maskLexiconHits(clip(oneLine(candidate.summary), 800), lexiconEntries),
+    material: maskMedicalLexicon(clip(oneLine(candidate.summary), 800), lexiconEntries),
     ...(candidate.authors?.length ? { authors: candidate.authors.slice(0, 5).map(maskText) } : {}),
     ...(candidate.categories?.length ? { categories: candidate.categories.slice(0, 5).map(maskText) } : {}),
   }));
@@ -43,8 +42,8 @@ function initialPrompt(rules, candidates, lexiconEntries = []) {
 }
 
 export function repairPrompt(rules, candidates, previousItems, findings, lexiconEntries = []) {
-  const safeFindings = maskLexiconHits(JSON.stringify(findings, null, 2), lexiconEntries);
-  const safePrevious = maskLexiconHits(JSON.stringify({ items: previousItems }), lexiconEntries);
+  const safeFindings = maskMedicalLexicon(JSON.stringify(findings, null, 2), lexiconEntries);
+  const safePrevious = maskMedicalLexicon(JSON.stringify({ items: previousItems }), lexiconEntries);
   return [
     rules,
     '',
@@ -75,7 +74,7 @@ async function requestSummary({ root, date, candidates, prompt, label, env, dsh,
       const output = await dsh(prompt, { label, apiKey: env.DEEPSEEK_API_KEY, cwd: root });
       await fs.writeFile(
         path.join(rawDir, `summary-${phase}-${attempt}-${retry}.txt`),
-        maskLexiconHits(String(output ?? ''), lexiconEntries),
+        maskMedicalLexicon(String(output ?? ''), lexiconEntries),
       );
       const parsed = parseModelJson(output);
       const validated = validateSummary(parsed, candidates);
@@ -85,7 +84,7 @@ async function requestSummary({ root, date, candidates, prompt, label, env, dsh,
       const refused = isDshRefusal(error?.message) || error?.name === 'DshRefusalError';
       await fs.writeFile(
         path.join(rawDir, `summary-${phase}-${attempt}-${retry}.error.txt`),
-        `${new Date().toISOString()} ${refused ? 'REFUSED' : error?.name || 'Error'}\n${maskLexiconHits(error?.stack || error?.message || String(error), lexiconEntries)}\n`,
+        `${new Date().toISOString()} ${refused ? 'REFUSED' : error?.name || 'Error'}\n${maskMedicalLexicon(error?.stack || error?.message || String(error), lexiconEntries)}\n`,
       );
       if (refused) {
         const refusal = new Error(`中文总结被 AI 安全审查拒绝，立即停止，不重试、不发布：${error?.message || error}`);
@@ -136,9 +135,9 @@ export async function summarizeMedical({
   const maskedSummary = {
     items: result.summary.items.map((item) => ({
       ...item,
-      title: maskLexiconHits(String(item.title ?? ''), entries),
-      summary: maskLexiconHits(String(item.summary ?? ''), entries),
-      why: maskLexiconHits(String(item.why ?? ''), entries),
+      title: maskMedicalLexicon(String(item.title ?? ''), entries),
+      summary: maskMedicalLexicon(String(item.summary ?? ''), entries),
+      why: maskMedicalLexicon(String(item.why ?? ''), entries),
     })),
   };
   await writeJsonFile(path.join(rawDir, `summary-${attempt}.json`), maskedSummary);

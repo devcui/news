@@ -57,6 +57,32 @@ function isAsciiWordChar(code) {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
 }
 
+let zhWordSegmenter = null;
+
+function wordSegments(line) {
+  if (typeof Intl?.Segmenter !== 'function') return null;
+  if (!zhWordSegmenter) zhWordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+  return [...zhWordSegmenter.segment(line)].map(({ index, segment }) => ({ start: index, end: index + segment.length }));
+}
+
+function isInsideLongerWord(segments, start, end) {
+  if (!segments) return false;
+  let low = 0;
+  let high = segments.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const segment = segments[mid];
+    if (segment.end <= start) {
+      low = mid + 1;
+    } else if (segment.start > start) {
+      high = mid - 1;
+    } else {
+      return segment.start <= start && segment.end >= end && segment.end - segment.start > end - start;
+    }
+  }
+  return false;
+}
+
 function countAsciiOccurrences(lineLower, termLower) {
   let count = 0;
   let from = 0;
@@ -86,6 +112,7 @@ function excerptAround(line, index, length, span = 34) {
 export function scanReportForLexicon(reportText, entries, options = {}) {
   const maxHitTerms = Number.isInteger(options.maxHitTerms) ? options.maxHitTerms : 200;
   const maxHitLines = Number.isInteger(options.maxHitLines) ? options.maxHitLines : 5;
+  const chineseWordBoundary = options.chineseWordBoundary === true;
   const lines = String(reportText ?? '').split(/\r?\n/);
   const stats = new Map();
   for (const entry of entries) stats.set(entry.normalized, { entry, occurrences: 0, lines: [] });
@@ -102,12 +129,16 @@ export function scanReportForLexicon(reportText, entries, options = {}) {
         count = countAsciiOccurrences(lineLower, entry.normalized);
         if (count > 0) firstIndex = lineLower.indexOf(entry.normalized);
       } else {
+        const segments = chineseWordBoundary ? wordSegments(lineLower) : null;
         let from = 0;
         while (from <= lineLower.length - entry.normalized.length) {
           const index = lineLower.indexOf(entry.normalized, from);
           if (index < 0) break;
-          count += 1;
-          if (firstIndex < 0) firstIndex = index;
+          const end = index + entry.normalized.length;
+          if (!isInsideLongerWord(segments, index, end)) {
+            count += 1;
+            if (firstIndex < 0) firstIndex = index;
+          }
           from = index + Math.max(1, entry.normalized.length);
         }
       }
@@ -146,18 +177,26 @@ export function scanReportForLexicon(reportText, entries, options = {}) {
  * Check whether any line contains a lexicon term. Used to keep hits out of
  * reserve candidates offered during automatic repair.
  */
-export function textHitsLexicon(value, entries) {
+export function textHitsLexicon(value, entries, options = {}) {
   if (!Array.isArray(entries) || entries.length === 0) return false;
+  const chineseWordBoundary = options.chineseWordBoundary === true;
   const lines = String(value ?? '').split(/\r?\n/);
   for (const line of lines) {
     if (!line.trim()) continue;
     const normalizedLine = line.normalize('NFC');
     const lineLower = normalizedLine.toLowerCase();
+    const segments = chineseWordBoundary ? wordSegments(lineLower) : null;
     for (const entry of entries) {
       if (entry.ascii) {
         if (countAsciiOccurrences(lineLower, entry.normalized) > 0) return true;
-      } else if (normalizedLine.includes(entry.normalized)) {
-        return true;
+      } else {
+        let from = 0;
+        while (from <= lineLower.length - entry.normalized.length) {
+          const index = lineLower.indexOf(entry.normalized, from);
+          if (index < 0) break;
+          if (!isInsideLongerWord(segments, index, index + entry.normalized.length)) return true;
+          from = index + Math.max(1, entry.normalized.length);
+        }
       }
     }
   }
@@ -169,15 +208,17 @@ export function textHitsLexicon(value, entries) {
  * text is handed to a model. Spans are merged so overlapping terms are hidden
  * together, and ASCII boundary handling matches scanReportForLexicon.
  */
-export function maskLexiconHits(value, entries, placeholder = LEXICON_MASK) {
+export function maskLexiconHits(value, entries, placeholder = LEXICON_MASK, options = {}) {
   const source = String(value ?? '');
   if (!Array.isArray(entries) || entries.length === 0) return source;
+  const chineseWordBoundary = options.chineseWordBoundary === true;
   const lines = source.split(/\r?\n/);
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const line = lines[lineIndex];
     if (!line.trim()) continue;
     const normalized = line.normalize('NFC');
     const lower = normalized.toLowerCase();
+    const segments = chineseWordBoundary ? wordSegments(lower) : null;
     const spans = [];
     for (const entry of entries) {
       const term = entry.normalized;
@@ -189,7 +230,9 @@ export function maskLexiconHits(value, entries, placeholder = LEXICON_MASK) {
         const before = index === 0 ? NaN : lower.charCodeAt(index - 1);
         const afterIndex = index + term.length;
         const after = afterIndex >= lower.length ? NaN : lower.charCodeAt(afterIndex);
-        const valid = entry.ascii ? (!isAsciiWordChar(before) && !isAsciiWordChar(after)) : true;
+        const valid = entry.ascii
+          ? (!isAsciiWordChar(before) && !isAsciiWordChar(after))
+          : !isInsideLongerWord(segments, index, afterIndex);
         if (valid) spans.push([index, afterIndex]);
         from = index + Math.max(1, term.length);
       }

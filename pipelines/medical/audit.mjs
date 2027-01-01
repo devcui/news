@@ -15,14 +15,12 @@ import {
   writeTextFile,
 } from './lib/common.mjs';
 import { callDsh, isDshRefusal } from './lib/dsh.mjs';
-import { loadMedicalLexicon } from './lib/policy.mjs';
+import { loadMedicalLexicon, maskMedicalLexicon, scanMedicalLexicon } from './lib/policy.mjs';
 import { buildReport } from './render.mjs';
 import { summarizeMedical } from './summarize.mjs';
 import { validateReportStructure } from './validate.mjs';
 import {
   LEXICON_MASK,
-  maskLexiconHits,
-  scanReportForLexicon,
 } from '../../scripts/lib/sensitive-lexicon.mjs';
 
 export const AUDIT_VERSION = 1;
@@ -44,11 +42,11 @@ function evidenceForCandidates(candidates, itemIds, lexiconEntries = []) {
     .map((candidate) => ({
       id: candidate.id,
       kind: candidate.kind,
-      sourceName: maskLexiconHits(String(candidate.sourceName ?? ''), lexiconEntries),
-      title: maskLexiconHits(String(candidate.title ?? ''), lexiconEntries),
+      sourceName: maskMedicalLexicon(String(candidate.sourceName ?? ''), lexiconEntries),
+      title: maskMedicalLexicon(String(candidate.title ?? ''), lexiconEntries),
       url: candidate.url,
       publishedAt: candidate.publishedAt,
-      material: maskLexiconHits(clip(oneLine(candidate.summary), 900), lexiconEntries),
+      material: maskMedicalLexicon(clip(oneLine(candidate.summary), 900), lexiconEntries),
     }));
 }
 
@@ -61,7 +59,7 @@ export function findUnexpectedUrls(report, candidates) {
 
 export function scanPolicy(report, candidates, lexiconEntries = []) {
   const text = String(report);
-  const lexicon = scanReportForLexicon(text, lexiconEntries, { maxHitTerms: 200, maxHitLines: 5 });
+  const lexicon = scanMedicalLexicon(text, lexiconEntries, { maxHitTerms: 200, maxHitLines: 5 });
   const injection = INJECTION_RE.test(text);
   const credentials = findCredentialLikeStrings(text);
   const unexpectedUrls = findUnexpectedUrls(report, candidates);
@@ -113,7 +111,7 @@ export function lexiconAffectedItems(report, current, scan, lexiconEntries = [])
   // 词条跨行或命中在报告字段之外时，逐条扫描所有 AI 写的字段，确保命中条目不会漏掉。
   for (const item of current.items) {
     const text = [item.title, item.summary, item.why].map((value) => String(value ?? '')).join('\n');
-    const itemScan = scanReportForLexicon(text, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
+    const itemScan = scanMedicalLexicon(text, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
     if (itemScan.allHits.length) ids.add(item.id);
   }
   return { ids, global };
@@ -136,7 +134,7 @@ export function candidateIsCleanForRefill(candidate, lexiconEntries = []) {
   const text = fields.join('\n');
   if (!text || text.includes(LEXICON_MASK)) return false;
   if (findCredentialLikeStrings(text).length) return false;
-  const scan = scanReportForLexicon(text, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
+  const scan = scanMedicalLexicon(text, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
   return scan.allHits.length === 0 && scan.totalOccurrences === 0;
 }
 
@@ -147,7 +145,7 @@ export function refillItemIsCleanForPublication(item, lexiconEntries = []) {
     .join('\n');
   if (!text || text.includes(LEXICON_MASK)) return false;
   if (findCredentialLikeStrings(text).length) return false;
-  const scan = scanReportForLexicon(text, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
+  const scan = scanMedicalLexicon(text, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
   return scan.allHits.length === 0 && scan.totalOccurrences === 0;
 }
 
@@ -371,7 +369,7 @@ export async function auditAndFinalize({
     const affected = lexiconAffectedItems(report, current, scan, lexiconEntries);
     if (affected.global && affected.ids.size === 0) {
       if (!dataNoteOverride) {
-        const safeScan = scanReportForLexicon(SAFE_DATA_NOTE, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
+        const safeScan = scanMedicalLexicon(SAFE_DATA_NOTE, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
         if (safeScan.allHits.length === 0) {
           dataNoteOverride = SAFE_DATA_NOTE;
           logger('[audit] 词库命中位于公共数据说明，改用安全说明后继续');
@@ -518,7 +516,7 @@ export async function auditAndFinalize({
       source: result.source,
       findings: result.findings.map((finding) => ({
         ...finding,
-        reason: maskLexiconHits(String(finding.reason ?? ''), lexiconEntries),
+        reason: maskMedicalLexicon(String(finding.reason ?? ''), lexiconEntries),
       })),
       lexicon: lexiconRecord,
     });
@@ -568,7 +566,7 @@ export async function auditAndFinalize({
     }
 
     if (semanticRepairs >= maxRepairAttempts) {
-      const findingText = result.findings.map((finding) => `${finding.item_id ?? '整稿'}: ${maskLexiconHits(finding.reason, lexiconEntries)}`).join('；');
+      const findingText = result.findings.map((finding) => `${finding.item_id ?? '整稿'}: ${maskMedicalLexicon(finding.reason, lexiconEntries)}`).join('；');
       await failAudit(`整稿审计在 ${semanticRepairs + 1} 次返工后仍未通过，本次不写报告、不发布：${findingText}`, 'AUDIT_FAILED');
     }
 

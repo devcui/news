@@ -1,9 +1,23 @@
 import path from 'node:path';
-import { LEXICON_REL_DIR, loadLexiconEntries } from '../../../scripts/lib/sensitive-lexicon.mjs';
+import {
+  LEXICON_REL_DIR,
+  loadLexiconEntries,
+  maskLexiconHits,
+  scanReportForLexicon,
+} from '../../../scripts/lib/sensitive-lexicon.mjs';
 import { CHANNEL, readJsonFile } from './common.mjs';
 
 export const MEDICAL_POLICY_REL_PATH = `pipelines/${CHANNEL}/config/policy.json`;
 export const MEDICAL_REVIEW_SCOPE = 'politics';
+const MEDICAL_LEXICON_OPTIONS = Object.freeze({ chineseWordBoundary: true });
+
+export function scanMedicalLexicon(text, entries, options = {}) {
+  return scanReportForLexicon(text, entries, { ...MEDICAL_LEXICON_OPTIONS, ...options });
+}
+
+export function maskMedicalLexicon(value, entries, placeholder) {
+  return maskLexiconHits(value, entries, placeholder, MEDICAL_LEXICON_OPTIONS);
+}
 
 export async function loadMedicalPolicy(root) {
   const policy = await readJsonFile(path.join(root, MEDICAL_POLICY_REL_PATH));

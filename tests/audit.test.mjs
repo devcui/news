@@ -12,9 +12,11 @@ import {
   formatAuditMarkdown,
   lexiconHitsToFindings,
   loadLexiconEntries,
+  maskLexiconHits,
   mergeUsedReserves,
   parseAuditResponse,
   scanReportForLexicon,
+  textHitsLexicon,
   validationErrorsToFindings,
 } from '../scripts/audit.mjs';
 
@@ -59,6 +61,18 @@ test('scanReportForLexicon 按行统计、不做整词误伤并保留命中行�
   assert.equal(byTerm.anal.occurrences, 1);
   assert.deepEqual(byTerm.anal.lines.map((entry) => entry.line), [3]);
   assert.match(byTerm['测试敏感词'].lines[0].excerpt, /测试敏感词/);
+});
+
+test('中文词边界选项只跳过长词内部的短词，主日报默认扫描仍按子串命中', () => {
+  const entries = [{ term: '核蛋', normalized: '核蛋', ascii: false, files: ['测试词库.txt'] }];
+  assert.equal(scanReportForLexicon('核蛋白', entries).uniqueTerms, 1);
+  assert.equal(scanReportForLexicon('核蛋白', entries, { chineseWordBoundary: true }).uniqueTerms, 0);
+  assert.equal(scanReportForLexicon('核蛋', entries, { chineseWordBoundary: true }).uniqueTerms, 1);
+  assert.equal(scanReportForLexicon('研究核蛋白', entries, { chineseWordBoundary: true }).totalOccurrences, 0);
+  assert.equal(maskLexiconHits('核蛋白', entries, undefined, { chineseWordBoundary: true }), '核蛋白');
+  assert.equal(maskLexiconHits('核蛋', entries, undefined, { chineseWordBoundary: true }), '【词库命中已遮蔽】');
+  assert.equal(textHitsLexicon('核蛋白', entries, { chineseWordBoundary: true }), false);
+  assert.equal(textHitsLexicon('核蛋', entries, { chineseWordBoundary: true }), true);
 });
 
 test('scanReportForLexicon 会截断过多命中项并标记 truncated', () => {

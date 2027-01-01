@@ -13,10 +13,9 @@ import {
   reportRelPath,
   sha256,
 } from './lib/common.mjs';
-import { loadMedicalLexicon } from './lib/policy.mjs';
+import { loadMedicalLexicon, scanMedicalLexicon } from './lib/policy.mjs';
 import {
   LEXICON_MASK,
-  scanReportForLexicon,
 } from '../../scripts/lib/sensitive-lexicon.mjs';
 
 export const SUMMARY_LIMITS = {
@@ -165,7 +164,7 @@ export async function verifyPublishedReport({ date, root = ROOT, expectedAuditRe
     if (record.reviewScope && record.reviewScope !== policy.reviewScope) {
       errors.push('审计记录的审查范围与当前医学策略不一致');
     }
-    const lexicon = scanReportForLexicon(report, entries, { maxHitTerms: 1, maxHitLines: 1 });
+    const lexicon = scanMedicalLexicon(report, entries, { maxHitTerms: 1, maxHitLines: 1 });
     if (lexicon.totalOccurrences > 0 || lexicon.allHits.length > 0) {
       errors.push('报告仍含涉政词库命中的内容，禁止发布');
     }

@@ -43,8 +43,9 @@
         3,
         4
       ],
-      "status": "planned",
-      "draftMediaId": null
+      "status": "in_flight",
+      "draftMediaId": null,
+      "startedAt": "2027-01-01T03:52:49.555Z"
     }
   ]
 }

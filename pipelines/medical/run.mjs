@@ -69,8 +69,9 @@ export async function runMedical({
   const rawDir = path.join(base, RAW_PREFIX, date);
   await writeJsonFile(path.join(rawDir, 'candidates.json'), collected);
   const candidates = collected.candidates || [];
+  const reserves = Array.isArray(collected.reserves) ? collected.reserves : [];
   const diagnostics = Array.isArray(collected.diagnostics) ? collected.diagnostics : [];
-  logger(`[${CHANNEL}] 候选 ${candidates.length} 条（新闻 ${collected.counts?.news ?? 0}，论文 ${collected.counts?.papers ?? 0}）。`);
+  logger(`[${CHANNEL}] 候选 ${candidates.length} 条（新闻 ${collected.counts?.news ?? 0}，论文 ${collected.counts?.papers ?? 0}），备用 ${reserves.length} 条。`);
   const collectionUnavailable = diagnostics.length === 0 || diagnostics.every((item) => item?.ok === false);
   if (candidates.length === 0 && collectionUnavailable) {
     throw new Error('医学采集没有任何可用来源，无法判断当天是否有内容；本次不生成日报。');
@@ -87,12 +88,13 @@ export async function runMedical({
       rawDir: path.join(rawDir, 'summary'),
       logger,
     });
-  logger(`[${CHANNEL}] 中文总结得到 ${summarized.summary.items.length} 条，开始独立整稿审计。`);
+  logger(`[${CHANNEL}] 中文总结得到 ${summarized.summary.items.length} 条，开始词库检查与整稿审计。`);
 
   const audited = await auditImpl({
     date,
     summary: summarized.summary,
     candidates,
+    reserves,
     root: base,
     env,
     dsh,
@@ -102,8 +104,9 @@ export async function runMedical({
   logger(`[${CHANNEL}] 整稿审计通过，已写入 ${reportRelPath(date)} 与 ${auditRelPath(date)}。`);
 
   const entries = { ...(state.entries || {}) };
+  const knownCandidates = new Map([...candidates, ...reserves].map((entry) => [entry.id, entry]));
   for (const item of audited.record.itemIds) {
-    const candidate = candidates.find((entry) => entry.id === item);
+    const candidate = knownCandidates.get(item);
     if (candidate) entries[candidate.key || candidate.url] = date;
   }
   await writeJsonFile(stateFile, { version: 1, entries });
@@ -111,8 +114,10 @@ export async function runMedical({
     date,
     channel: CHANNEL,
     candidates: candidates.length,
+    reserves: reserves.length,
     failedSources: diagnostics.filter((item) => item?.ok === false).length,
     selected: audited.record.itemIds.length,
+    remediation: audited.record.remediation || null,
     auditRounds: audited.record.rounds,
     auditCalls: audited.record.auditCalls,
     reportPath: reportRelPath(date),

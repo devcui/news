@@ -25,7 +25,7 @@ test('医疗科技 RSS 解析保留 AI、器械、药物新闻，过滤生活方
   assert.ok(items.every((item) => !item.journal && item.key.startsWith('medtech:')));
 });
 
-test('医疗科技候选只补论文剩余名额，论文在前，保持 c1..cN 连续且去重', () => {
+test('医疗科技候选只补论文剩余名额，同一日期论文在前，保持 c1..cN 连续且去重', () => {
   const news = [
     { kind: 'news', title: 'AI imaging device', url: 'https://example.com/a', key: 'medtech:https://example.com/a', published: '2026-12-30' },
     { kind: 'news', title: 'AI imaging device', url: 'https://example.com/b', key: 'medtech:https://example.com/b', published: '2026-12-30' },
@@ -41,7 +41,7 @@ test('医疗科技候选只补论文剩余名额，论文在前，保持 c1..cN 
   assert.ok(allNews.every((item) => item.kind === 'news'));
 });
 
-test('医学配额保证论文占多数：40 篇论文 + 最多 10 条医疗科技新闻，新闻不足由论文补齐', () => {
+test('医学配额保证论文占多数：40 篇论文 + 最多 10 条医疗科技新闻，新闻不足由论文补齐，同日论文在前', () => {
   const papers = Array.from({ length: 50 }, (_, index) => ({
     ...paper,
     key: `paper:${index + 1}`,
@@ -66,6 +66,26 @@ test('医学配额保证论文占多数：40 篇论文 + 最多 10 条医疗科�
   const fewerNews = mergeMedicalCandidates(papers, news.slice(0, 3), 50, 40);
   assert.equal(fewerNews.filter((item) => item.kind === 'paper').length, 47);
   assert.equal(fewerNews.filter((item) => item.kind === 'news').length, 3);
+});
+
+test('入选条目按发布日期从近到远排列并重新编号，论文与新闻混合且同日论文在前', () => {
+  const papers = [
+    { ...paper, title: 'Older trial', url: 'https://doi.org/10.1/old', key: 'paper:old', published: '2026-12-21', publishedAt: '2026-12-21T00:00:00.000Z' },
+    { ...paper, title: 'Newest trial', url: 'https://doi.org/10.1/new', key: 'paper:new', published: '2026-12-30', publishedAt: '2026-12-30T00:00:00.000Z' },
+    { ...paper, title: 'Middle trial', url: 'https://doi.org/10.1/mid', key: 'paper:mid', published: '2026-12-25', publishedAt: '2026-12-25T00:00:00.000Z' },
+  ];
+  const news = [
+    { kind: 'news', kindLabel: '医疗科技新闻', title: 'Newest story', url: 'https://example.com/news-newest', key: 'medtech:https://example.com/news-newest', published: '2026-12-31', publishedAt: '2026-12-31T08:00:00.000Z' },
+    { kind: 'news', kindLabel: '医疗科技新闻', title: 'Same-day story', url: 'https://example.com/news-same-day', key: 'medtech:https://example.com/news-same-day', published: '2026-12-30', publishedAt: '2026-12-30T08:00:00.000Z' },
+    { kind: 'news', kindLabel: '医疗科技新闻', title: 'Older story', url: 'https://example.com/news-older', key: 'medtech:https://example.com/news-older', published: '2026-12-28', publishedAt: '2026-12-28T08:00:00.000Z' },
+  ];
+  const merged = mergeMedicalCandidates(papers, news, 5, 3);
+  assert.equal(merged.length, 5);
+  assert.equal(merged.filter((item) => item.kind === 'paper').length, 3);
+  assert.equal(merged.filter((item) => item.kind === 'news').length, 2);
+  assert.deepEqual(merged.map((item) => item.id), ['c1', 'c2', 'c3', 'c4', 'c5']);
+  assert.deepEqual(merged.map((item) => item.published), ['2026-12-31', '2026-12-30', '2026-12-30', '2026-12-25', '2026-12-21']);
+  assert.deepEqual(merged.map((item) => item.title), ['Newest story', 'Newest trial', 'Same-day story', 'Middle trial', 'Older trial']);
 });
 
 test('医疗科技新闻抓取按源容错、去重、排序并尊重剩余名额', async () => {

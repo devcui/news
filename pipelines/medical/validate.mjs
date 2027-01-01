@@ -5,6 +5,7 @@ import {
   ROOT,
   TITLE_BASE,
   auditRelPath,
+  findCredentialLikeStrings,
   isMostlyChinese,
   isHttpUrl,
   oneLine,
@@ -12,6 +13,11 @@ import {
   reportRelPath,
   sha256,
 } from './lib/common.mjs';
+import { loadMedicalLexicon } from './lib/policy.mjs';
+import {
+  LEXICON_MASK,
+  scanReportForLexicon,
+} from '../../scripts/lib/sensitive-lexicon.mjs';
 
 export const SUMMARY_LIMITS = {
   title: [4, 90],
@@ -39,6 +45,7 @@ function validateText(value, field, [min, max], errors, id) {
     errors.push(`${id}.${field} 长度须在 ${min} 到 ${max} 个字符之间（当前 ${charLength(text)}）`);
   }
   if (PLACEHOLDER_RE.test(text)) errors.push(`${id}.${field} 含占位或自我说明文字`);
+  if (text.includes(LEXICON_MASK)) errors.push(`${id}.${field} 仍含被遮蔽占位符，必须用中性事实改写`);
   if (URL_RE.test(text)) errors.push(`${id}.${field} 不得自带链接，链接由程序生成`);
   if (CONTROL_RE.test(text)) errors.push(`${id}.${field} 含控制字符`);
   return text;
@@ -152,6 +159,20 @@ export async function verifyPublishedReport({ date, root = ROOT, expectedAuditRe
     } catch (error) {
       errors.push(error.message);
     }
+  }
+  try {
+    const { entries, policy } = await loadMedicalLexicon(root);
+    if (record.reviewScope && record.reviewScope !== policy.reviewScope) {
+      errors.push('审计记录的审查范围与当前医学策略不一致');
+    }
+    const lexicon = scanReportForLexicon(report, entries, { maxHitTerms: 1, maxHitLines: 1 });
+    if (lexicon.totalOccurrences > 0 || lexicon.allHits.length > 0) {
+      errors.push('报告仍含涉政词库命中的内容，禁止发布');
+    }
+    if (findCredentialLikeStrings(report).length > 0) errors.push('报告含疑似凭据样式的字符串，禁止发布');
+    if (report.includes(LEXICON_MASK)) errors.push('报告仍含被遮蔽占位符，禁止发布');
+  } catch (error) {
+    errors.push(`发布前医学审查策略或涉政词库加载失败：${error?.message || error}`);
   }
   if (errors.length) throw new Error(`发布前校验未通过：\n- ${[...new Set(errors)].join('\n- ')}`);
   return { report, record };

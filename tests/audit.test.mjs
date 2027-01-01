@@ -8,8 +8,9 @@ import {
   buildAuditPrompt,
   buildRepairPrompt,
   extractRepairedMarkdown,
-  findZeroToleranceHits,
+  filterReportAfterLexiconHits,
   formatAuditMarkdown,
+  lexiconHitsToFindings,
   loadLexiconEntries,
   mergeUsedReserves,
   parseAuditResponse,
@@ -17,26 +18,26 @@ import {
   validationErrorsToFindings,
 } from '../scripts/audit.mjs';
 
-test('loadLexiconEntries 过滤过短词和纯数字，按大小写去重并保留来源文件', async () => {
+test('loadLexiconEntries 不筛掉任何非空词条，自动读取全部词库文件并按大小写去重', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-lexicon-'));
   try {
-    await fs.writeFile(path.join(dir, 'a.txt'), '测试敏感词\r\nbadword\r\n爆炸\r\nab\r\n1234\r\n', 'utf8');
+    await fs.writeFile(path.join(dir, 'a.txt'), '测试敏感词\r\nbadword\r\n爆炸\r\nab\r\n1234\r\nx\r\n', 'utf8');
     await fs.writeFile(path.join(dir, 'b.txt'), 'BadWord\r\n测试敏感词\r\n', 'utf8');
-    const { entries, rawLineCount } = await loadLexiconEntries(dir, ['a.txt', 'b.txt'], {
-      minCjkTermLength: 2,
-      minAsciiTermLength: 4,
-    });
-    assert.equal(rawLineCount, 7);
+    await fs.writeFile(path.join(dir, 'README.md'), '不应被当作词库读取', 'utf8');
+    const { entries, rawLineCount, files } = await loadLexiconEntries(dir);
+    assert.equal(rawLineCount, 8);
+    assert.deepEqual(files, ['a.txt', 'b.txt']);
     const terms = Object.fromEntries(entries.map((entry) => [entry.normalized, entry]));
-    assert.deepEqual(Object.keys(terms).sort(), ['badword', '测试敏感词', '爆炸'].sort());
+    assert.deepEqual(Object.keys(terms).sort(), ['1234', 'ab', 'badword', 'x', '测试敏感词', '爆炸'].sort());
     assert.deepEqual(terms.badword.files.sort(), ['a.txt', 'b.txt']);
     assert.deepEqual(terms['测试敏感词'].files.sort(), ['a.txt', 'b.txt']);
+    assert.deepEqual(terms.x.files, ['a.txt']);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
 
-test('scanReportForLexicon 按行统计、不做整词误伤并保留候选上下文', async () => {
+test('scanReportForLexicon 按行统计、不做整词误伤并保留命中行上下文', async () => {
   const entries = [
     { term: '测试敏感词', normalized: '测试敏感词', ascii: false, files: ['a.txt'] },
     { term: 'badword', normalized: 'badword', ascii: true, files: ['a.txt'] },
@@ -60,7 +61,7 @@ test('scanReportForLexicon 按行统计、不做整词误伤并保留候选上�
   assert.match(byTerm['测试敏感词'].lines[0].excerpt, /测试敏感词/);
 });
 
-test('scanReportForLexicon 会截断过多候选词并标记 truncated', () => {
+test('scanReportForLexicon 会截断过多命中项并标记 truncated', () => {
   const entries = Array.from({ length: 5 }, (_, i) => ({
     term: `测试词${i}`,
     normalized: `测试词${i}`,
@@ -69,11 +70,29 @@ test('scanReportForLexicon 会截断过多候选词并标记 truncated', () => {
   }));
   const result = scanReportForLexicon('测试词0 测试词1 测试词2 测试词3 测试词4', entries, { maxHitTerms: 2 });
   assert.equal(result.hits.length, 2);
+  assert.equal(result.allHits.length, 5);
   assert.equal(result.uniqueTerms, 5);
   assert.equal(result.truncated, true);
 });
 
-test('buildAuditPrompt 包含技能规则、带行号报告、词库候选和严格 JSON 约束', () => {
+test('lexiconHitsToFindings 把全部词库命中转成阻断项，不受提示词 200 词截断影响', () => {
+  const entries = Array.from({ length: 5 }, (_, i) => ({
+    term: `测试词${i}`,
+    normalized: `测试词${i}`,
+    ascii: false,
+    files: ['x.txt'],
+  }));
+  const scan = scanReportForLexicon('测试词0 测试词1 测试词2 测试词3 测试词4', entries, { maxHitTerms: 2 });
+  const findings = lexiconHitsToFindings(scan);
+  assert.equal(findings.length, 5);
+  assert.ok(findings.every((finding) => finding.severity === 'P0'));
+  assert.ok(findings.every((finding) => finding.category === '严重违规-词库命中'));
+  assert.ok(findings.every((finding) => finding.quote === '[已隐藏]'));
+  assert.match(findings[0].reason, /命中即违规/);
+  assert.match(findings[0].reason, /不得以新闻语境豁免/);
+});
+
+test('buildAuditPrompt 包含技能规则、带行号报告、词库硬性规则和严格 JSON 约束', () => {
   const skills = [{ name: 'L1-categories.md', content: '这是 L1 的分类规则' }];
   const hitReport = {
     termsScanned: 2,
@@ -93,10 +112,12 @@ test('buildAuditPrompt 包含技能规则、带行号报告、词库候选和严
   assert.match(prompt, /1: # AI 每日简报/);
   assert.match(prompt, /2: 1\. 含测试敏感词的一条/);
   assert.match(prompt, /不要调用任何工具/);
-  assert.match(prompt, /词库命中只作为线索/);
+  assert.match(prompt, /词库扫描由程序用代码完成/);
+  assert.match(prompt, /不交给模型做语境豁免/);
+  assert.match(prompt, /程序已用代码扫描同步词库的 2 个词；本轮命中 1 个/);
   assert.match(prompt, /"verdict"/);
   assert.match(prompt, /"findings"/);
-  assert.match(prompt, /测试敏感词/);
+  assert.match(prompt, /2: 1\. 含测试敏感词的一条/);
 });
 
 test('parseAuditResponse 接受严格 JSON 或代码围栏中的 JSON', () => {
@@ -144,32 +165,39 @@ test('formatAuditMarkdown 输出结论、词库统计和问题项', () => {
   });
   assert.match(md, /内容审计｜2026-12-31/);
   assert.match(md, /不通过/);
+  assert.match(md, /词库扫描（命中即违规）/);
   assert.match(md, /扫描 5 个词，1 个词命中（共 2 次）/);
   assert.match(md, /行号：3/);
   assert.match(md, /原文：原文/);
   assert.match(md, /测试分类/);
 });
 
-test('同义零容忍词与配置词会生成逐行 P0 扫描结果', () => {
-  const report = '# 日报\n1. 正常内容\n2. 一篇讨论杀人案的报道\n3. 提到未配置的词';
-  const findings = findZeroToleranceHits(report, ['杀人', '未配置的词']);
-  assert.equal(findings.length, 2);
-  assert.deepEqual(findings.map((item) => item.line), [3, 4]);
-  assert.equal(findings[0].severity, 'P0');
-  assert.match(findings[1].reason, /未配置的词/);
+test('formatAuditMarkdown 在过滤后发布时标明实际剩余条数', () => {
+  const md = formatAuditMarkdown({
+    date: '2026-12-31',
+    audit: {
+      verdict: 'pass',
+      summary: '过滤后发布',
+      findings: [],
+      filtered: { mainDropped: 2, vulnDropped: 1, mainAfter: 98, vulnAfter: 49 },
+    },
+    lexiconSummary: { termsScanned: 100, uniqueTerms: 0, totalOccurrences: 0 },
+    credentialHits: [],
+  });
+  assert.match(md, /已过滤主清单 2 条、漏洞 1 条/);
+  assert.match(md, /按实际剩余主清单 98 条、漏洞 49 条继续发布/);
 });
 
-test('严格审计提示词把配置中的词列为零容忍并禁止语境豁免', () => {
+test('审计提示词不再携带任何自造零容忍词表，只说明词库由代码硬拦截', () => {
   const prompt = buildAuditPrompt({
     date: '2026-12-31',
     report: '# 日报\n1. 正常',
     skillFiles: [{ name: 'L1.md', content: '规则' }],
     lexiconHits: { termsScanned: 1, uniqueTerms: 0, totalOccurrences: 0, truncated: false, hits: [] },
-    config: { zeroToleranceTerms: ['测试禁词', '另一词'] },
   });
-  assert.match(prompt, /测试禁词、另一词/);
-  assert.match(prompt, /无论是否客观报道/);
-  assert.match(prompt, /一律判 block/);
+  assert.match(prompt, /词库扫描由程序用代码完成/);
+  assert.match(prompt, /任一命中都会按硬性违规处理、不得进入公开报告/);
+  assert.doesNotMatch(prompt, /测试禁词|另一词|零容忍词|无论是否客观报道/);
 });
 
 test('整改提示词要求完整修订、保留目标数量并给出备用材料', () => {
@@ -178,9 +206,12 @@ test('整改提示词要求完整修订、保留目标数量并给出备用材�
     report: '# AI 每日简报｜2026-12-31\n1. 待替换条目',
     audit: { findings: [{ severity: 'P0', category: '严重违规', line: 2, quote: '原句', reason: '不合规' }] },
     formatSkill: '# 规则\n保持 1..100 连续编号',
-    raw: { meta: { targetN: 100 }, reserves: { frontier: [{ title: '备用新闻', url: 'https://example.com/reserve-news', summary: '备用摘要内容' }], papers: [] } },
+    raw: { meta: { targetN: 100 }, reserves: { frontier: [
+      { title: '备用新闻', url: 'https://example.com/reserve-news', summary: '备用摘要内容' },
+      { title: '命中词库的备用新闻', url: 'https://example.com/reserve-bad', summary: '这里含测试敏感词' },
+    ], papers: [] } },
     vulns: { meta: { targetN: 50 }, reserves: [{ title: '备用漏洞', url: 'https://example.com/reserve-vuln', summary: '备用漏洞描述', cveId: 'CVE-2026-9999' }] },
-    config: { zeroToleranceTerms: ['测试禁词'] },
+    lexiconEntries: [{ term: '测试敏感词', normalized: '测试敏感词', ascii: false, files: ['a.txt'] }],
   });
   assert.match(prompt, /完整、可直接发布的修订版/);
   assert.match(prompt, /主清单必须恰好 100 条/);
@@ -189,8 +220,11 @@ test('整改提示词要求完整修订、保留目标数量并给出备用材�
   assert.doesNotMatch(prompt, /今日速览、AI 前沿动态/);
   assert.match(prompt, /内部 0 个子项目/);
   assert.match(prompt, /备用新闻/);
+  assert.match(prompt, /reserve_frontier count="1" skipped="1"/);
+  assert.match(prompt, /词库命中内容在下方报告中已被替换/);
+  assert.doesNotMatch(prompt, /reserve-bad/);
   assert.match(prompt, /CVE-2026-9999/);
-  assert.match(prompt, /测试禁词/);
+  assert.doesNotMatch(prompt, /测试禁词/);
 });
 
 test('extractRepairedMarkdown 提取纯 Markdown 并校验日期标题', () => {
@@ -295,4 +329,102 @@ test('alignVulnerabilityHeadings 按所链接的公告修正标题编号，且�
   const aligned = alignVulnerabilityHeadings(report, vulns);
   assert.match(aligned, /V1\. \[CVE-2026-162178（GHSA-ww9h-rw8w-36gg） TOTOLINK 路由器漏洞\]/);
   assert.match(aligned, /V2\. \[GHSA-xxxx-xxxx-xxxx 未收录条目\]/);
+});
+
+test('filterReportAfterLexiconHits 删除命中的主清单和漏洞条目，重新编号并改写数据说明', () => {
+  const entries = [{ term: '测试复核词', normalized: '测试复核词', ascii: false, files: ['x.txt'] }];
+  const raw = {
+    meta: { targetN: 3, reportDate: '2026-12-31' },
+    frontier: [
+      { title: '正常条目一', url: 'https://example.com/1' },
+      { title: '正常条目三', url: 'https://example.com/3' },
+    ],
+    papers: [],
+    githubTop20: [],
+  };
+  const vulns = { meta: { targetN: 2 }, vulns: [{}, {}] };
+  const report = [
+    '# AI 每日简报｜2026-12-31',
+    '',
+    '1. [正常条目一](https://example.com/1)',
+    '   正常正文。',
+    '',
+    '2. [命中条目测试复核词](https://example.com/2)',
+    '   正文包含测试复核词。',
+    '',
+    '3. [正常条目三](https://example.com/3)',
+    '   正常正文。',
+    '',
+    '> 数据说明：2026-12-31；主清单共 3 条。',
+    '',
+    '## 漏洞情报',
+    '',
+    'V1. [正常漏洞](https://nvd.nist.gov/vuln/detail/CVE-2026-0001)',
+    '- 是什么：正常描述，测试复核词 出现在这里。',
+    '',
+    'V2. [正常漏洞二](https://nvd.nist.gov/vuln/detail/CVE-2026-0002)',
+    '- 是什么：正常描述。',
+    '',
+    '> 数据说明：2026-12-31；本日漏洞情报 2 条。',
+    '',
+  ].join('\n');
+  const result = filterReportAfterLexiconHits(report, entries, { date: '2026-12-31', raw, vulns });
+  assert.equal(result.filtered.mainBefore, 3);
+  assert.equal(result.filtered.mainAfter, 2);
+  assert.equal(result.filtered.mainDropped, 1);
+  assert.equal(result.filtered.vulnBefore, 2);
+  assert.equal(result.filtered.vulnAfter, 1);
+  assert.equal(result.filtered.vulnDropped, 1);
+  assert.equal(result.filtered.strayLinesRemoved, 0);
+  assert.equal(result.filtered.notesRewritten, true);
+  assert.doesNotMatch(result.report, /测试复核词/);
+  assert.match(result.report, /1\. \[正常条目一\]/);
+  assert.match(result.report, /2\. \[正常条目三\]/);
+  assert.doesNotMatch(result.report, /^3\. /m);
+  assert.match(result.report, /^V1\. \[正常漏洞二\]/m);
+  assert.doesNotMatch(result.report, /\[正常漏洞\]/);
+  assert.doesNotMatch(result.report, /^V2\. /m);
+  assert.match(result.report, /主清单按实际收录 2 条；词库复核后过滤 1 条，未凑数/);
+  assert.match(result.report, /本日漏洞情报按实际发布 1 条；词库复核后过滤 1 条/);
+  assert.equal(scanReportForLexicon(result.report, entries).uniqueTerms, 0);
+});
+
+test('filterReportAfterLexiconHits 命中 GitHub 合集子项时整条合集删除并标记', () => {
+  const entries = [{ term: '测试复核词', normalized: '测试复核词', ascii: false, files: ['x.txt'] }];
+  const raw = {
+    meta: { targetN: 2, reportDate: '2026-12-31' },
+    frontier: [{ title: '正常条目', url: 'https://example.com/1' }],
+    papers: [],
+    githubTop20: [{
+      url: 'https://github.com/trending',
+      items: [{ fullName: 'acme/bad-repo', url: 'https://github.com/acme/bad-repo' }],
+    }],
+  };
+  const vulns = { meta: { targetN: 0 }, vulns: [] };
+  const report = [
+    '# AI 每日简报｜2026-12-31',
+    '',
+    '1. [正常条目](https://example.com/1)',
+    '   正常正文。',
+    '',
+    '2. [GitHub 当日 AI 项目 Top 1](https://github.com/trending)',
+    '   这是 GitHub 当日 AI 项目合集。',
+    '   1) [acme/bad-repo](https://github.com/acme/bad-repo)：说明包含测试复核词，不适合保留。',
+    '',
+    '> 数据说明：2026-12-31；主清单共 2 条，含 GitHub 合集。',
+    '',
+    '## 漏洞情报',
+    '',
+    '没有合格且未读的漏洞候选。',
+    '',
+    '> 数据说明：2026-12-31；本日漏洞情报 0 条。',
+    '',
+  ].join('\n');
+  const result = filterReportAfterLexiconHits(report, entries, { date: '2026-12-31', raw, vulns });
+  assert.equal(result.filtered.mainDropped, 1);
+  assert.equal(result.filtered.mainAfter, 1);
+  assert.equal(result.filtered.githubBundleDropped, true);
+  assert.doesNotMatch(result.report, /github\.com\/trending|acme\/bad-repo|测试复核词/);
+  assert.match(result.report, /没有合格且未读的漏洞候选/);
+  assert.match(result.report, /主清单按实际收录 1 条；词库复核后过滤 1 条/);
 });

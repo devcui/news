@@ -17,6 +17,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 export const MAX_MAIN_ITEMS = 100;
@@ -562,11 +563,20 @@ function addSectionLinks(text, sectionAllowed, sectionLabel, errors) {
 
 /**
  * @param {string} reportText full Markdown report
- * @param {{ date?: string, raw?: any, vulns?: any }} options
+ * @param {{ date?: string, raw?: any, vulns?: any, filtered?: { mainShortfall?: number, vulnShortfall?: number, githubBundleDropped?: boolean } }} options
  * @returns {{ errors: string[], warnings: string[], stats: Record<string, any> }}
  */
 export function validateReport(reportText, options = {}) {
-  const { date: optionDate, raw, vulns } = options;
+  const { date: optionDate, raw, vulns, filtered } = options;
+  const filteredMode = filtered && typeof filtered === 'object' ? filtered : null;
+  const filteredMainShortfall =
+    filteredMode && Number.isInteger(filteredMode.mainShortfall) && filteredMode.mainShortfall > 0
+      ? filteredMode.mainShortfall
+      : 0;
+  const filteredVulnShortfall =
+    filteredMode && Number.isInteger(filteredMode.vulnShortfall) && filteredMode.vulnShortfall > 0
+      ? filteredMode.vulnShortfall
+      : 0;
   const errors = [];
   const warnings = [];
   const stats = {
@@ -1079,7 +1089,7 @@ export function validateReport(reportText, options = {}) {
       );
     }
     if (targetN <= MAX_MAIN_ITEMS) {
-      const expectedMain = Math.min(targetN, capacity);
+      const expectedMain = Math.max(0, Math.min(targetN, capacity) - filteredMainShortfall);
       if (mainEntries.length !== expectedMain) {
         errors.push(
           `主清单必须写满程序按权重预选的全部 ${expectedMain} 条（raw.meta.targetN=${targetN}，可用候选容量=${capacity}），当前实际为 ${mainEntries.length} 条；候选池够时主体条数应为 targetN，池子不足时最多写实际可用候选数，不允许再自行跳过、删减或合并预选条目`,
@@ -1104,9 +1114,11 @@ export function validateReport(reportText, options = {}) {
   // ---- GitHub bundle validation ----
   if (bundle) {
     if (bundleEntries.length === 0) {
-      errors.push(
-        `raw.githubTop20 提供 GitHub 项目合集，但主清单中没有条目使用其 bundle URL：${bundleUrl}`,
-      );
+      if (!(filteredMode?.githubBundleDropped === true)) {
+        errors.push(
+          `raw.githubTop20 提供 GitHub 项目合集，但主清单中没有条目使用其 bundle URL：${bundleUrl}`,
+        );
+      }
     } else if (bundleEntries.length > 1) {
       errors.push(
         `主清单中 GitHub 项目合集应恰好 1 条（使用 bundle URL），实际出现 ${bundleEntries.length} 条：疑似重复 bundle`,
@@ -1428,7 +1440,8 @@ export function validateReport(reportText, options = {}) {
     });
 
     stats.vulnEntries = vEntries.length;
-    if (vulnTarget !== null && vEntries.length !== vulnTarget) {
+    const expectedVuln = vulnTarget === null ? null : Math.max(0, vulnTarget - filteredVulnShortfall);
+    if (expectedVuln !== null && vEntries.length !== expectedVuln) {
       errors.push(
         `漏洞情报条目数必须精确等于 vulns.meta.targetN=${vulnTarget} 条，当前实际为 ${vEntries.length} 条`,
       );
@@ -1459,6 +1472,10 @@ export function validateReport(reportText, options = {}) {
 
 function trimmedStartsAsSubitem(text) {
   return /^\s*\d+[.)]\s*/.test(String(text ?? ''));
+}
+
+function sha256Text(value) {
+  return createHash('sha256').update(String(value ?? ''), 'utf8').digest('hex');
 }
 
 async function runCli() {
@@ -1516,11 +1533,36 @@ async function runCli() {
     throw new Error(`vulns.json 不是有效 JSON（${vulnsPath}）：${error.message}`);
   }
 
-  const result = validateReport(reportText, { date, raw, vulns });
+  let auditFiltered = null;
+  try {
+    const audit = JSON.parse(await fs.readFile(path.join(rawDir, 'audit.json'), 'utf8'));
+    if (
+      audit &&
+      audit.verdict === 'pass' &&
+      audit.filtered &&
+      typeof audit.reportSha256 === 'string' &&
+      audit.reportSha256 === sha256Text(reportText)
+    ) {
+      auditFiltered = audit.filtered;
+    }
+  } catch {
+    // No usable audit artifact: keep the strict validation contract.
+  }
+  const result = validateReport(reportText, {
+    date,
+    raw,
+    vulns,
+    ...(auditFiltered ? { filtered: auditFiltered } : {}),
+  });
   const { stats } = result;
   console.log(
     `[validate] ${displayPath}: 主清单=${stats.mainEntries}/${stats.targetN ?? '?'} 条（上限），论文入选=${stats.paperEntries} 篇/候选 ${stats.paperAvailable} 篇，GitHub 合集=${stats.githubBundleEntries} 条，子项=${stats.githubItems}/${stats.githubExpected}；漏洞=${stats.vulnEntries}/${stats.vulnTarget ?? '?'} 条；数据说明（主/漏洞）=${stats.mainDataNote ? '有' : '无'}/${stats.vulnDataNote ? '有' : '无'}，链接=${stats.totalLinks}，raw 外链接=${stats.unknownLinks}`,
   );
+  if (auditFiltered) {
+    console.log(
+      `[validate] 按词库过滤后的实收条数校验：主清单允许少 ${auditFiltered.mainShortfall ?? 0} 条、漏洞允许少 ${auditFiltered.vulnShortfall ?? 0} 条${auditFiltered.githubBundleDropped ? '、允许 GitHub 合集整条被过滤' : ''}`,
+    );
+  }
   for (const warning of result.warnings) console.warn(`[validate] 警告：${warning}`);
   if (result.errors.length > 0) {
     for (const error of result.errors) console.error(`[validate] 错误：${error}`);

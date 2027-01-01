@@ -132,13 +132,28 @@ function scoreNews(item, reportDate, maxAgeDays) {
   return Number(item.priority || 5) + Math.max(0, maxAgeDays - ageDays) * 0.5 + item.keywordHits;
 }
 
-export function mergeMedicalCandidates(papers, news, limit = 50, paperQuota = limit) {
-  const paperPool = (papers || []).slice(0, limit);
+function publishedDate(candidate) {
+  const value = String(candidate?.publishedAt || candidate?.published || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
+}
+
+export function partitionMedicalCandidates(
+  papers,
+  news,
+  limit = 50,
+  paperQuota = limit,
+  { paperReserveLimit = 0, newsReserveLimit = 0 } = {},
+) {
+  const allPapers = Array.isArray(papers) ? papers : [];
+  const paperPool = allPapers.slice(0, limit);
   const quota = Math.min(limit, Math.max(0, Number(paperQuota)));
   const chosenPapers = paperPool.slice(0, quota);
   const seenKeys = new Set(paperPool.map((candidate) => candidate.key || candidate.url));
   const seenTitles = new Set(paperPool.map((candidate) => String(candidate.title || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ').trim()));
   const newsList = [];
+  const newsReservePool = [];
+  const paperReserveCap = Math.max(0, Math.floor(Number(paperReserveLimit) || 0));
+  const newsReserveCap = Math.max(0, Math.floor(Number(newsReserveLimit) || 0));
   for (const candidate of news || []) {
     if (!candidate?.key || seenKeys.has(candidate.key)) continue;
     const titleKey = String(candidate.title || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ').trim();
@@ -146,13 +161,44 @@ export function mergeMedicalCandidates(papers, news, limit = 50, paperQuota = li
     seenKeys.add(candidate.key);
     seenTitles.add(titleKey);
     if (chosenPapers.length + newsList.length < limit) newsList.push(candidate);
+    else if (newsReservePool.length < newsReserveCap) newsReservePool.push(candidate);
   }
   const selectedPapers = [...chosenPapers];
   for (const candidate of paperPool.slice(quota)) {
     if (selectedPapers.length + newsList.length >= limit) break;
     selectedPapers.push(candidate);
   }
-  return [...selectedPapers, ...newsList].slice(0, limit).map((candidate, index) => ({ ...candidate, id: `c${index + 1}` }));
+  const compareDates = (a, b) => {
+    const left = publishedDate(a);
+    const right = publishedDate(b);
+    if (left === right) return 0;
+    if (!left) return 1;
+    if (!right) return -1;
+    return right.localeCompare(left);
+  };
+  // 选定后再按发布日期从近到远排列；同一日期保持论文在前、新闻在后的原始相对顺序。
+  const selected = [...selectedPapers, ...newsList]
+    .slice(0, limit)
+    .sort(compareDates)
+    .map((candidate, index) => ({ ...candidate, id: `c${index + 1}` }));
+  const selectedKeys = new Set(selected.map((candidate) => candidate.key || candidate.url));
+  const paperReservePool = [];
+  for (const candidate of [...paperPool, ...allPapers.slice(limit)]) {
+    const key = candidate?.key || candidate?.url;
+    if (!key || selectedKeys.has(key)) continue;
+    selectedKeys.add(key);
+    if (paperReservePool.length < paperReserveCap) paperReservePool.push(candidate);
+  }
+  const nextId = limit + 1;
+  const reserves = [...paperReservePool, ...newsReservePool].map((candidate, index) => ({
+    ...candidate,
+    id: `c${nextId + index}`,
+  }));
+  return { candidates: selected, reserves };
+}
+
+export function mergeMedicalCandidates(papers, news, limit = 50, paperQuota = limit) {
+  return partitionMedicalCandidates(papers, news, limit, paperQuota).candidates;
 }
 
 async function fetchNewsXml(url, fetchImpl) {
@@ -174,8 +220,8 @@ async function fetchNewsXml(url, fetchImpl) {
   throw lastError;
 }
 
-export async function collectMedtechNews({ date, seen = new Set(), fetchImpl = globalThis.fetch, limit = 50, configPath = CONFIG_PATH } = {}) {
-  if (limit <= 0) return { candidates: [], diagnostics: [] };
+export async function collectMedtechNews({ date, seen = new Set(), fetchImpl = globalThis.fetch, limit = 50, reserveLimit = 0, configPath = CONFIG_PATH } = {}) {
+  if (limit <= 0) return { candidates: [], reserves: [], diagnostics: [] };
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   const sources = (config.newsSources || []).filter((source) => source.enabled !== false);
   const maxAgeDays = Number(config.newsMaxAgeDays) || 7;
@@ -204,37 +250,57 @@ export async function collectMedtechNews({ date, seen = new Set(), fetchImpl = g
   }
   unique.sort((a, b) => scoreNews(b, date, maxAgeDays) - scoreNews(a, date, maxAgeDays) || String(b.publishedAt).localeCompare(String(a.publishedAt)));
   const selected = unique.slice(0, limit);
-  diagnostics.push({ source: 'medtech-news', ok: diagnostics.some((item) => item.ok), items: selected.length, candidates: unique.length, sources: sources.length });
-  return { candidates: selected, diagnostics };
+  const reserves = Math.max(0, Math.floor(Number(reserveLimit) || 0)) > 0
+    ? unique.slice(limit, limit + Math.max(0, Math.floor(Number(reserveLimit) || 0)))
+    : [];
+  diagnostics.push({ source: 'medtech-news', ok: diagnostics.some((item) => item.ok), items: selected.length, reserves: reserves.length, candidates: unique.length, sources: sources.length });
+  return { candidates: selected, reserves, diagnostics };
 }
 
 export async function collectMedicalWithNews(options = {}) {
-  const papers = await collectMedical(options);
+  const config = JSON.parse(fs.readFileSync(options.configPath || CONFIG_PATH, 'utf8'));
+  const paperReserveLimit = Math.max(0, Math.floor(Number(options.paperReserveLimit ?? config.paperReserveLimit ?? 20) || 0));
+  const newsReserveLimit = Math.max(0, Math.floor(Number(options.newsReserveLimit ?? config.newsReserveLimit ?? 10) || 0));
+  const papers = await collectMedical({ ...options, reserveLimit: options.reserveLimit ?? paperReserveLimit });
   const selection = papers.diagnostics?.find((item) => item.source === 'medical-selection');
   const limit = Math.max(0, Math.floor(Number(options.maxPapers ?? selection?.maxPapers ?? 50) || 0));
-  const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
   const newsMax = Math.max(0, Math.min(limit, Number(options.newsMaxPerReport ?? config.newsMaxPerReport ?? 0) || 0));
   const paperQuota = Math.max(0, limit - newsMax);
   const basePapers = Math.min(papers.candidates.length, paperQuota);
   const newsCapacity = limit - basePapers;
-  let news = { candidates: [], diagnostics: [] };
+  let news = { candidates: [], reserves: [], diagnostics: [] };
   if (newsCapacity > 0) {
     try {
       news = await collectMedtechNews({
         date: papers.date,
         seen: options.seen,
         fetchImpl: options.fetchImpl ?? globalThis.fetch,
-        limit: newsCapacity,
+        limit: newsCapacity + newsReserveLimit,
+        reserveLimit: 0,
+        configPath: options.configPath || CONFIG_PATH,
       });
     } catch (error) {
-      news = { candidates: [], diagnostics: [{ source: 'medtech-news', ok: false, items: 0, error: error?.message || String(error) }] };
+      news = { candidates: [], reserves: [], diagnostics: [{ source: 'medtech-news', ok: false, items: 0, error: error?.message || String(error) }] };
     }
   }
-  const merged = mergeMedicalCandidates(papers.candidates, news.candidates, limit, paperQuota);
+  const partitioned = partitionMedicalCandidates(
+    [...(papers.candidates || []), ...(papers.reserves || [])],
+    news.candidates || [],
+    limit,
+    paperQuota,
+    { paperReserveLimit, newsReserveLimit },
+  );
+  const merged = partitioned.candidates;
+  const reserves = partitioned.reserves;
   return {
     ...papers,
     candidates: merged,
+    reserves,
     counts: { news: merged.filter((item) => item.kind === 'news').length, papers: merged.filter((item) => item.kind === 'paper').length },
+    reserveCounts: {
+      news: reserves.filter((item) => item.kind === 'news').length,
+      papers: reserves.filter((item) => item.kind === 'paper').length,
+    },
     diagnostics: [...(papers.diagnostics || []), ...(news.diagnostics || [])],
   };
 }

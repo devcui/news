@@ -174,7 +174,7 @@
         "licenseFile": null,
         "note": "上游 README 标注 MIT License，但该提交没有独立 LICENSE 文件；同步时保留 README.md 以便核对。"
       },
-      "purpose": "作为内容审计节点的审核规范：由 scripts/audit.mjs 读取 L0-L4 原文并结合词库候选命中，判断报告是否存在不该公开发布的内容。"
+      "purpose": "作为内容审计节点的审核规范：主日报由 scripts/audit.mjs 在凭据与同步词库硬性扫描全部通过后读取 L0-L4 原文，结合带行号报告判断是否存在不该公开发布的内容；医学线使用独立的 pipelines/medical/prompts/audit.md，仅审涉政合规与医学严谨性。词库命中由代码硬性拦截，不交由模型做语境豁免。"
     },
     {
       "name": "sensitive-lexicon",
@@ -202,6 +202,9 @@
         {
           "path": "PROVENANCE.md",
           "replaceCommit": true
+        },
+        {
+          "path": "SKILL.md"
         }
       ],
       "license": {
@@ -210,7 +213,7 @@
         "declaredIn": "LICENSE",
         "licenseFile": "LICENSE"
       },
-      "purpose": "为内容审计提供候选敏感词表；只同步 12 个高风险类别的词库文件，扫描结果只作为审计模型的线索，不直接判定违规。"
+      "purpose": "为内容审计提供硬性敏感词库；只同步 12 个高风险类别的词库文件，由 scripts/lib/sensitive-lexicon.mjs 读取全部非空词条逐词扫描报告。主日报扫描全部 12 个文件，任一命中即按硬性违规处理；医学线按 pipelines/medical/config/policy.json 只扫描 4 个涉政词库文件，仅对涉政命中硬性拦截，非涉政词库不参与，医学事实与表达严谨性仍严格审查。词库命中不交由模型做语境豁免。"
     }
   ]
 }

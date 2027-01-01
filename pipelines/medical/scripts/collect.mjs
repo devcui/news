@@ -1256,6 +1256,7 @@ export async function collectMedical({
   configPath,
   maxAgeDays,
   maxPapers,
+  reserveLimit,
   rateLimitMs,
   retryBaseMs,
   retryMaxWaitMs,
@@ -1275,6 +1276,7 @@ export async function collectMedical({
   const days = maxAgeDays ?? effectiveConfig.maxAgeDays ?? 4;
   const window = makeDateWindow(resolvedDate, days);
   const paperLimit = Math.max(0, Math.floor(Number(maxPapers ?? effectiveConfig.maxPapers ?? 50) || 0));
+  const paperReserveLimit = Math.max(0, Math.floor(Number(reserveLimit ?? 0) || 0));
   const index = buildJournalIndex(journals);
   const seenSet = seen instanceof Set ? seen : new Set(Array.isArray(seen) ? seen : []);
 
@@ -1566,6 +1568,9 @@ export async function collectMedical({
     id: `c${index + 1}`,
     ...candidate,
   }));
+  const reserveCandidates = paperReserveLimit > 0
+    ? ranked.slice(paperLimit, paperLimit + paperReserveLimit)
+    : [];
 
   const diagnostics = [
     {
@@ -1609,6 +1614,7 @@ export async function collectMedical({
       window: { from: window.from, to: window.to, days: window.days },
       sources: { epmcOnly, pubmedOnly, both: bothSources },
       skipped,
+      ...(paperReserveLimit > 0 ? { reserves: reserveCandidates.length, maxReserves: paperReserveLimit } : {}),
     },
   ];
 
@@ -1617,6 +1623,7 @@ export async function collectMedical({
     generatedAt: nowDate.toISOString(),
     diagnostics,
     candidates: selected,
+    ...(paperReserveLimit > 0 ? { reserves: reserveCandidates } : {}),
     counts: { news: 0, papers: selected.length },
   };
 }

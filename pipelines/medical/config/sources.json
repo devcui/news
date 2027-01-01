@@ -3,6 +3,8 @@
   "maxAgeDays": 14,
   "maxPapers": 50,
   "newsMaxPerReport": 10,
+  "paperReserveLimit": 20,
+  "newsReserveLimit": 10,
   "newsMaxAgeDays": 7,
   "journals": [
     {

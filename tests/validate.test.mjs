@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { validateReport, urlMatchKey } from '../scripts/validate.mjs';
+import { filterReportAfterLexiconHits, scanReportForLexicon } from '../scripts/audit.mjs';
 
 const DATE = '2026-12-30';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -789,4 +791,132 @@ test('urlMatchKey 忽略 http/https 与 arXiv 版本号差异', () => {
     urlMatchKey('https://arxiv.org/abs/2612.29558'),
     urlMatchKey('https://arxiv.org/abs/2612.29559'),
   );
+});
+
+test('词库过滤后发布：按实际剩余条数校验，缺少过滤许可时仍按写满要求报错', () => {
+  const fixture = smallFixture();
+  const entries = [{ term: '测试复核词', normalized: '测试复核词', ascii: false, files: ['x.txt'] }];
+  let marked = fixture.report.replace(
+    `(https://news.example.com/articles/1)\n${FRONTIER_BODY}`,
+    `(https://news.example.com/articles/1)\n${FRONTIER_BODY} 测试复核词`,
+  );
+  marked = marked.replace(
+    `1) [acme/tool-1](https://github.com/acme/tool-1)：${GH_DESC}`,
+    `1) [acme/tool-1](https://github.com/acme/tool-1)：${GH_DESC}测试复核词`,
+  );
+  marked = marked.replace(
+    'V1. [CVE-2026-1000 测试产品第 1 个远程代码执行漏洞]',
+    'V1. [CVE-2026-1000 测试复核词 测试产品第 1 个远程代码执行漏洞]',
+  );
+  assert.equal((marked.match(/测试复核词/g) || []).length, 3);
+  const result = filterReportAfterLexiconHits(marked, entries, {
+    date: DATE,
+    raw: fixture.raw,
+    vulns: fixture.vulns,
+  });
+  assert.equal(result.filtered.mainDropped, 2);
+  assert.equal(result.filtered.mainAfter, 3);
+  assert.equal(result.filtered.vulnDropped, 1);
+  assert.equal(result.filtered.vulnAfter, 2);
+  assert.equal(result.filtered.githubBundleDropped, true);
+  assert.doesNotMatch(result.report, /测试复核词/);
+
+  const strict = validateFixture(fixture, result.report);
+  assert.ok(strict.errors.some((message) => /主清单必须写满程序按权重预选的全部 5 条/.test(message)));
+  assert.ok(strict.errors.some((message) => /GitHub 项目合集/.test(message)));
+  assert.ok(strict.errors.some((message) => /当前实际为 2 条/.test(message) && /漏洞情报条目数/.test(message)));
+
+  const allowance = {
+    ...result.filtered,
+    mainShortfall: 2,
+    vulnShortfall: 1,
+    githubBundleDropped: true,
+  };
+  const accepted = validateFixture(fixture, result.report, { filtered: allowance });
+  assert.deepEqual(accepted.errors, [], accepted.errors.join('\n'));
+  assert.equal(accepted.stats.mainEntries, 3);
+  assert.equal(accepted.stats.paperEntries, 2);
+  assert.equal(accepted.stats.vulnEntries, 2);
+  assert.equal(accepted.stats.githubBundleEntries, 0);
+
+  const bundleRequired = validateFixture(fixture, result.report, {
+    filtered: { ...allowance, githubBundleDropped: false },
+  });
+  assert.ok(bundleRequired.errors.some((message) => /GitHub 项目合集/.test(message)));
+});
+
+test('词库过滤后发布：全部主清单与漏洞条目都被过滤时按 0 条通过', () => {
+  const fixture = smallFixture();
+  const entries = [{ term: '测试复核词', normalized: '测试复核词', ascii: false, files: ['x.txt'] }];
+  let marked = fixture.report.replace(/^(\d+\.\s+\[[^\]]+\]\([^)]+\))$/gm, '$1 测试复核词');
+  marked = marked.replace(/^(V\d+\.\s+\[[^\]]+\]\([^)]+\))$/gm, '$1 测试复核词');
+  assert.equal((marked.match(/测试复核词/g) || []).length, 8);
+  const result = filterReportAfterLexiconHits(marked, entries, {
+    date: DATE,
+    raw: fixture.raw,
+    vulns: fixture.vulns,
+  });
+  assert.equal(result.filtered.mainDropped, 5);
+  assert.equal(result.filtered.mainAfter, 0);
+  assert.equal(result.filtered.vulnDropped, 3);
+  assert.equal(result.filtered.vulnAfter, 0);
+  assert.equal(result.filtered.githubBundleDropped, true);
+  assert.doesNotMatch(result.report, /测试复核词/);
+  assert.match(result.report, /主清单按实际收录 0 条；词库复核后过滤 5 条，未凑数/);
+  assert.match(result.report, /本日漏洞情报按实际发布 0 条；词库复核后过滤 3 条/);
+  assert.equal(scanReportForLexicon(result.report, entries).uniqueTerms, 0);
+
+  const allowance = {
+    ...result.filtered,
+    mainShortfall: 5,
+    vulnShortfall: 3,
+    githubBundleDropped: true,
+  };
+  const accepted = validateFixture(fixture, result.report, { filtered: allowance });
+  assert.deepEqual(accepted.errors, [], accepted.errors.join('\n'));
+  assert.equal(accepted.stats.mainEntries, 0);
+  assert.equal(accepted.stats.vulnEntries, 0);
+});
+
+test('CLI：只接受哈希匹配的审计过滤记录；报告被改动后回退严格校验', () => {
+  const fixture = smallFixture();
+  const entries = [{ term: '测试复核词', normalized: '测试复核词', ascii: false, files: ['x.txt'] }];
+  const marked = fixture.report.replace(
+    `(https://news.example.com/articles/1)\n${FRONTIER_BODY}`,
+    `(https://news.example.com/articles/1)\n${FRONTIER_BODY} 测试复核词`,
+  );
+  const result = filterReportAfterLexiconHits(marked, entries, {
+    date: DATE,
+    raw: fixture.raw,
+    vulns: fixture.vulns,
+  });
+  const { dir, reportRel } = setupTempRepo(fixture);
+  try {
+    fs.writeFileSync(path.join(dir, reportRel), result.report);
+    const allowance = {
+      ...result.filtered,
+      mainShortfall: 1,
+      vulnShortfall: 0,
+      githubBundleDropped: false,
+    };
+    const hash = createHash('sha256').update(result.report, 'utf8').digest('hex');
+    const auditPath = path.join(dir, 'raw', DATE, 'audit.json');
+    fs.writeFileSync(
+      auditPath,
+      JSON.stringify({ verdict: 'pass', reportSha256: hash, filtered: allowance }),
+      'utf8',
+    );
+    const ok = runCli(dir);
+    assert.equal(ok.status, 0, `${ok.stdout}\n${ok.stderr}`);
+    assert.match(ok.stdout, /按词库过滤后的实收条数校验/);
+    assert.match(ok.stdout, /主清单=4\/5 条/);
+
+    fs.appendFileSync(path.join(dir, reportRel), '\n被改动的报告\n');
+    const tampered = runCli(dir);
+    assert.equal(tampered.status, 1);
+    assert.match(tampered.stderr, /主清单必须写满程序按权重预选的全部 5 条/);
+    assert.doesNotMatch(tampered.stdout, /按词库过滤后的实收条数校验/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

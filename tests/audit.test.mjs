@@ -16,6 +16,7 @@ import {
   maskLexiconHits,
   mergeUsedReserves,
   parseAuditResponse,
+  salvageReportForPublication,
   scanReportForLexicon,
   textHitsLexicon,
   validationErrorsToFindings,
@@ -479,4 +480,73 @@ test('filterReportUntilClean 反复清除重新编号后新产生的词库命中
   assert.doesNotMatch(result.report, /^2\. /m);
   assert.match(result.report, /主清单经词库复核删除未通过条目/);
   assert.doesNotMatch(result.report, /过滤 2 条/);
+});
+
+const SALVAGE_BODY = '研究团队公布开放模型评测结果，在推理与代码任务上提供了可复现的对比数据，值得关注其在真实业务中的适用边界。';
+
+function salvageFixture() {
+  const raw = {
+    meta: { reportDate: '2026-12-31', targetN: 2 },
+    frontier: [
+      { title: '开放模型发布第 1 项进展', url: 'https://example.com/news/1' },
+      { title: '开放模型发布第 2 项进展', url: 'https://example.com/news/2' },
+    ],
+    papers: [],
+    githubTop20: [],
+  };
+  const vulns = { meta: { reportDate: '2026-12-31', targetN: 0 }, vulns: [] };
+  const report = [
+    '# AI 每日简报｜2026-12-31',
+    '',
+    '1. [开放模型发布第 1 项进展](https://example.com/news/1)',
+    `   ${SALVAGE_BODY}`,
+    '',
+    '2. [开放模型发布第 2 项进展](https://example.com/news/2)',
+    `   ${SALVAGE_BODY}`,
+    '',
+    '> 数据说明：2026-12-31；主清单共 2 条。',
+    '',
+    '## 漏洞情报',
+    '',
+    '没有合格且未读的漏洞候选。',
+    '',
+    '> 数据说明：2026-12-31；本日漏洞情报 0 条。',
+    '',
+  ].join('\n');
+  return { raw, vulns, report };
+}
+
+test('salvageReportForPublication 删除词库命中条目后重建编号、说明并通过结构校验', () => {
+  const entries = [{ term: '测试复核词', normalized: '测试复核词', ascii: false, files: ['x.txt'] }];
+  const fixture = salvageFixture();
+  const marked = fixture.report.replace('1. [开放模型发布第 1 项进展]', '1. [开放模型发布第 1 项进展 测试复核词]');
+  const result = salvageReportForPublication(marked, entries, {
+    date: '2026-12-31',
+    raw: fixture.raw,
+    vulns: fixture.vulns,
+  });
+  assert.equal(result.filtered.mainDropped, 1);
+  assert.equal(result.filtered.mainAfter, 1);
+  assert.equal(result.filtered.vulnDropped, 0);
+  assert.deepEqual(result.validation.errors, [], result.validation.errors.join('\n'));
+  assert.equal(scanReportForLexicon(result.report, entries).uniqueTerms, 0);
+  assert.match(result.report, /^1\. \[开放模型发布第 2 项进展\]\(https:\/\/example\.com\/news\/2\)/m);
+  assert.match(result.report, /主清单按实际收录 1 条；发布前复核后过滤 1 条，未凑数/);
+  assert.doesNotMatch(result.report, /测试复核词|开放模型发布第 1 项进展/);
+});
+
+test('salvageReportForPublication 按审计点名行删除条目且保留非法过滤之外的有效内容', () => {
+  const fixture = salvageFixture();
+  const result = salvageReportForPublication(fixture.report, [], {
+    date: '2026-12-31',
+    raw: fixture.raw,
+    vulns: fixture.vulns,
+    findingLines: [6],
+  });
+  assert.equal(result.filtered.mainDropped, 1);
+  assert.equal(result.filtered.mainAfter, 1);
+  assert.deepEqual(result.validation.errors, [], result.validation.errors.join('\n'));
+  assert.match(result.report, /^1\. \[开放模型发布第 1 项进展\]/m);
+  assert.match(result.report, /主清单按实际收录 1 条；发布前复核后过滤 1 条/);
+  assert.doesNotMatch(result.report, /开放模型发布第 2 项进展/);
 });

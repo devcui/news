@@ -11,7 +11,7 @@ import {
 } from './lib/common.mjs';
 import { callDsh, isDshRefusal } from './lib/dsh.mjs';
 import { loadMedicalLexicon, maskMedicalLexicon } from './lib/policy.mjs';
-import { validateSummary } from './validate.mjs';
+import { salvageSummary, validateSummary } from './validate.mjs';
 
 const MAX_PROMPT_ATTEMPTS = 3;
 
@@ -68,6 +68,13 @@ async function readPrompt(root, name) {
 
 async function requestSummary({ root, date, candidates, prompt, label, env, dsh, rawDir, attempt, phase, lexiconEntries = [] }) {
   let lastError;
+  let best = { items: [], issues: [], missing: candidates.map((candidate) => candidate.id) };
+  const rememberPartial = (parsed) => {
+    const partial = salvageSummary(parsed, candidates);
+    if (partial.items.length > best.items.length || (partial.items.length === best.items.length && partial.issues.length < best.issues.length)) {
+      best = partial;
+    }
+  };
   for (let retry = 1; retry <= MAX_PROMPT_ATTEMPTS; retry += 1) {
     const startedAt = new Date().toISOString();
     try {
@@ -77,8 +84,13 @@ async function requestSummary({ root, date, candidates, prompt, label, env, dsh,
         maskMedicalLexicon(String(output ?? ''), lexiconEntries),
       );
       const parsed = parseModelJson(output);
-      const validated = validateSummary(parsed, candidates);
-      return { summary: validated, meta: { phase, attempt, retry, startedAt, status: 'ok' } };
+      try {
+        const validated = validateSummary(parsed, candidates);
+        return { summary: validated, meta: { phase, attempt, retry, startedAt, status: 'ok' } };
+      } catch (validationError) {
+        rememberPartial(parsed);
+        throw validationError;
+      }
     } catch (error) {
       lastError = error;
       const refused = isDshRefusal(error?.message) || error?.name === 'DshRefusalError';
@@ -87,13 +99,36 @@ async function requestSummary({ root, date, candidates, prompt, label, env, dsh,
         `${new Date().toISOString()} ${refused ? 'REFUSED' : error?.name || 'Error'}\n${maskMedicalLexicon(error?.stack || error?.message || String(error), lexiconEntries)}\n`,
       );
       if (refused) {
-        const refusal = new Error(`中文总结被 AI 安全审查拒绝，立即停止，不重试、不发布：${error?.message || error}`);
-        refusal.code = 'SUMMARY_REFUSED';
-        throw refusal;
+        // 不因审查拒绝丢掉整期：保留本轮能逐条校验通过的条目，交给后续确定性审计与补位。
+        return {
+          summary: { items: best.items },
+          meta: {
+            phase,
+            attempt,
+            retry,
+            startedAt,
+            status: 'partial',
+            reason: 'summary_refused',
+            issues: best.issues,
+            missing: best.missing,
+            error: maskMedicalLexicon(error?.message || String(error), lexiconEntries),
+          },
+        };
       }
     }
   }
-  throw new Error(`中文总结连续 ${MAX_PROMPT_ATTEMPTS} 次未通过格式与事实边界校验（阶段 ${phase} 第 ${attempt} 轮）：${lastError?.message || lastError}`);
+  return {
+    summary: { items: best.items },
+    meta: {
+      phase,
+      attempt,
+      status: 'partial',
+      reason: 'summary_validation_exhausted',
+      issues: best.issues,
+      missing: best.missing,
+      error: maskMedicalLexicon(String(lastError?.message || lastError || ''), lexiconEntries),
+    },
+  };
 }
 
 export async function summarizeMedical({

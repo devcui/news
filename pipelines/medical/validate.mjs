@@ -98,6 +98,47 @@ export function validateSummary(summary, candidates, { limit = 50 } = {}) {
   return { items: candidates.map((candidate) => items.find((item) => item.id === candidate.id)) };
 }
 
+export function salvageSummary(summary, candidates, { limit = 50 } = {}) {
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary) || !Array.isArray(summary.items)) {
+    return { items: [], issues: ['总结输出不是合法 JSON 对象或缺少 items 数组'], missing: candidates.map((candidate) => candidate.id) };
+  }
+  const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+  const issues = [];
+  const accepted = new Map();
+  for (const raw of summary.items) {
+    if (accepted.size >= limit) {
+      issues.push(`条目数量超过上限 ${limit}，多余部分已忽略`);
+      break;
+    }
+    const id = typeof raw?.id === 'string' ? raw.id.trim() : '';
+    if (!id) {
+      issues.push('忽略缺少 id 的条目');
+      continue;
+    }
+    if (accepted.has(id)) {
+      issues.push(`忽略重复条目 ${id}`);
+      continue;
+    }
+    const candidate = byId.get(id);
+    if (!candidate) {
+      issues.push(`忽略给定候选之外的条目 ${id}`);
+      continue;
+    }
+    try {
+      const validated = validateSummary({ items: [raw] }, [candidate]);
+      accepted.set(candidate.id, validated.items[0]);
+    } catch (error) {
+      issues.push(`${id}: ${String(error?.message || error).split('\n')[0]}`);
+    }
+  }
+  const items = candidates.filter((candidate) => accepted.has(candidate.id)).map((candidate) => accepted.get(candidate.id));
+  return {
+    items,
+    issues,
+    missing: candidates.filter((candidate) => !accepted.has(candidate.id)).map((candidate) => candidate.id),
+  };
+}
+
 export function parseReportHeadings(report) {
   const headings = [...String(report).matchAll(/^### (\d+)\. \[(.+)\]\((https?:\/\/[^\s)]+)\)\s*$/gm)];
   return headings.map((match) => ({ number: Number(match[1]), title: match[2].replace(/\\([\[\]\\])/g, '$1'), url: match[3] }));
@@ -147,11 +188,17 @@ export async function verifyPublishedReport({ date, root = ROOT, expectedAuditRe
   if (record.reportSha256 && record.reportSha256 !== sha256(report)) errors.push('报告内容与审计通过的哈希不一致');
   if (record.reportPath && record.reportPath !== expectedReportRelPath) errors.push('审计记录中的报告路径不匹配');
   if (Array.isArray(record.auditedItemIds) && Array.isArray(record.itemIds)) {
-    const audited = [...new Set(record.auditedItemIds)].sort();
-    const expected = [...new Set(record.itemIds)].sort();
-    if (record.auditedItemIds.length !== record.itemIds.length) errors.push('审计的条目列表有遗漏或重复');
-    if (record.itemIds.length !== expected.length || audited.length !== expected.length || audited.some((value, index) => value !== expected[index])) {
-      errors.push('auditedItemIds 未覆盖全部 itemIds');
+    const deterministicFallback = record.auditMode === 'deterministic-fallback';
+    if (deterministicFallback) {
+      if (record.auditedItemIds.length !== 0) errors.push('确定性兜底记录的 auditedItemIds 必须为空');
+      if (record.itemIds.length !== new Set(record.itemIds).size) errors.push('审计记录的条目 id 有重复');
+    } else {
+      const audited = [...new Set(record.auditedItemIds)].sort();
+      const expected = [...new Set(record.itemIds)].sort();
+      if (record.auditedItemIds.length !== record.itemIds.length) errors.push('审计的条目列表有遗漏或重复');
+      if (record.itemIds.length !== expected.length || audited.length !== expected.length || audited.some((value, index) => value !== expected[index])) {
+        errors.push('auditedItemIds 未覆盖全部 itemIds');
+      }
     }
     try {
       validateReportStructure(report, { date, itemIds: record.itemIds });

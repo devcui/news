@@ -115,6 +115,8 @@ export function normalizeVulnUrl(rawUrl) {
   return `${url.origin}${suffix}${url.search}`;
 }
 
+// Keep this in sync with scripts/dedupe.mjs normalizeTitle(): the trailing
+// NFKC pass is required so normalizing an already-normalized title is a no-op.
 function normalizeTitle(rawTitle) {
   return String(rawTitle ?? '')
     .normalize('NFKC')
@@ -122,11 +124,17 @@ function normalizeTitle(rawTitle) {
     .replace(/['’`]/gu, '')
     .replace(/[\p{P}\p{S}\p{C}]+/gu, ' ')
     .replace(/\s+/gu, ' ')
-    .trim();
+    .trim()
+    .normalize('NFKC');
 }
 
 function normalizeAliasToken(value) {
-  return String(value ?? '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+  return String(value ?? '')
+    .normalize('NFKC')
+    .trim()
+    .replace(/\s+/gu, ' ')
+    .toLowerCase()
+    .normalize('NFKC');
 }
 
 function addKey(keys, rawKey) {

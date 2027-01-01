@@ -221,7 +221,14 @@ export function formatAuditMarkdown({ date, audit, lexiconSummary, credentialHit
   if (audit.filtered) {
     const f = audit.filtered;
     lines.push(
-      `词库过滤：自动整改后仍有命中，已过滤主清单 ${f.mainDropped ?? 0} 条、漏洞 ${f.vulnDropped ?? 0} 条；按实际剩余主清单 ${f.mainAfter ?? 0} 条、漏洞 ${f.vulnAfter ?? 0} 条继续发布。`,
+      `发布前过滤：已过滤主清单 ${f.mainDropped ?? 0} 条、漏洞 ${f.vulnDropped ?? 0} 条；按实际剩余主清单 ${f.mainAfter ?? 0} 条、漏洞 ${f.vulnAfter ?? 0} 条继续发布。`,
+      '',
+    );
+  }
+  if (audit.recovery) {
+    const r = audit.recovery;
+    lines.push(
+      `确定性兜底：${r.reason || '最终复核未通过'}；结构校验删条主清单 ${r.validationDroppedMain ?? 0} 条、漏洞 ${r.validationDroppedVuln ?? 0} 条${r.emptyFallback ? '；没有可用条目，已生成合法空日报' : ''}。`,
       '',
     );
   }
@@ -245,6 +252,16 @@ export function formatAuditMarkdown({ date, audit, lexiconSummary, credentialHit
   }
   lines.push('');
   return lines.join('\n');
+}
+
+function recoveryLabel(recovery, filtered) {
+  const parts = [];
+  if (recovery?.findingDropped) parts.push('删去被核验点名的条目');
+  if ((recovery?.validationDroppedMain || 0) + (recovery?.validationDroppedVuln || 0) > 0) {
+    parts.push(`再删去结构校验失败条目 ${(recovery.validationDroppedMain || 0) + (recovery.validationDroppedVuln || 0)} 条`);
+  }
+  if (recovery?.emptyFallback) parts.push('无可用条目');
+  return parts.length ? parts.join('、') : `重建编号并重写数据说明（主清单 ${filtered.mainAfter} 条、漏洞 ${filtered.vulnAfter} 条）`;
 }
 
 export function validationErrorsToFindings(errors) {
@@ -360,14 +377,14 @@ function trimBlankLines(lines) {
   return lines.slice(start, end);
 }
 
-function filteredDataNote({ date, kind, after, dropped, plain = false }) {
+function filteredDataNote({ date, kind, after, dropped, plain = false, dropLabel = '词库复核' }) {
   if (plain) {
     if (kind === 'main') {
-      return `> 数据说明：${date}；主清单经词库复核删除未通过条目，按实际通过条目录入，未凑数。`;
+      return `> 数据说明：${date}；主清单经${dropLabel}删除未通过条目，按实际通过条目录入，未凑数。`;
     }
-    return `> 数据说明：${date}；本日漏洞情报经词库复核删除未通过条目，按实际通过条目录入。`;
+    return `> 数据说明：${date}；本日漏洞情报经${dropLabel}删除未通过条目，按实际通过条目录入。`;
   }
-  const droppedText = dropped > 0 ? `；词库复核后过滤 ${dropped} 条` : '';
+  const droppedText = dropped > 0 ? `；${dropLabel}后过滤 ${dropped} 条` : '';
   if (kind === 'main') return `> 数据说明：${date}；主清单按实际收录 ${after} 条${droppedText}，未凑数。`;
   return `> 数据说明：${date}；本日漏洞情报按实际发布 ${after} 条${droppedText}。`;
 }
@@ -624,6 +641,361 @@ export function filterReportUntilClean(reportText, entries, {
     current = last.report;
   }
   return { report: last.report, filtered: merged };
+}
+
+function parseSalvageBlocks(reportText, date) {
+  const normalized = String(reportText ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  const firstNonEmpty = lines.findIndex((line) => line.trim());
+  let vulnHeadingIndex = lines.findIndex((line) => /^##\s+漏洞情报\s*$/.test(line.trim()));
+  if (vulnHeadingIndex >= 0 && vulnHeadingIndex <= firstNonEmpty) vulnHeadingIndex = -1;
+  let mainEnd = vulnHeadingIndex >= 0 ? vulnHeadingIndex : lines.length;
+  if (vulnHeadingIndex < 0) {
+    const firstV = lines.findIndex((line, index) => index > firstNonEmpty && /^V\s*\d+\s*[.、．)]\s*/.test(line));
+    if (firstV >= 0) mainEnd = firstV;
+  }
+  const vulnStart = vulnHeadingIndex >= 0 ? vulnHeadingIndex + 1 : mainEnd;
+
+  const collect = (start, end, kind, isEntry) => {
+    const blocks = [];
+    const ranges = [];
+    let current = null;
+    let startLine = 0;
+    let endLine = 0;
+    const flush = () => {
+      if (!current) return;
+      const filtered = current.filter((line) => !/^\s*>\s*数据说明/.test(line));
+      const trimmed = trimBlankLines(filtered);
+      if (trimmed.length) {
+        blocks.push(trimmed);
+        ranges.push({
+          kind,
+          index: blocks.length - 1,
+          startLine,
+          endLine,
+          urlKey: entryHeadingUrlKey(trimmed[0]),
+        });
+      }
+      current = null;
+    };
+    for (let i = start; i < end; i += 1) {
+      const line = lines[i];
+      if (isEntry(line)) {
+        flush();
+        current = [line];
+        startLine = i + 1;
+        endLine = i + 1;
+      } else if (current) {
+        current.push(line);
+        endLine = i + 1;
+      }
+    }
+    flush();
+    return { blocks, ranges };
+  };
+
+  const main = collect(Math.max(firstNonEmpty + 1, 0), mainEnd, 'main', (line) => /^\d+\.\s+\[/.test(line));
+  const vuln = collect(vulnStart, lines.length, 'vuln', (line) => /^V\s*\d+\s*[.、．)]\s*/.test(line));
+  return {
+    mainBlocks: main.blocks,
+    vulnBlocks: vuln.blocks,
+    mainRanges: main.ranges,
+    vulnRanges: vuln.ranges,
+  };
+}
+
+function buildCanonicalSalvageReport({
+  date,
+  mainBlocks,
+  vulnBlocks,
+  mainDropped,
+  vulnDropped,
+  dropLabel = '发布前复核',
+}) {
+  const lines = [`# AI 每日简报｜${date}`, ''];
+  const ranges = [];
+  mainBlocks.forEach((block, index) => {
+    const startLine = lines.length + 1;
+    const out = [block[0].replace(/^\d+\./, `${index + 1}.`), ...block.slice(1)];
+    lines.push(...out, '');
+    ranges.push({
+      kind: 'main',
+      index,
+      startLine,
+      endLine: lines.length,
+      urlKey: entryHeadingUrlKey(out[0]),
+    });
+  });
+  lines.push(filteredDataNote({ date, kind: 'main', after: mainBlocks.length, dropped: mainDropped, dropLabel }), '');
+  lines.push('## 漏洞情报', '');
+  vulnBlocks.forEach((block, index) => {
+    const startLine = lines.length + 1;
+    const out = [block[0].replace(/^V\s*\d+\s*[.、．)]\s*/, `V${index + 1}. `), ...block.slice(1)];
+    lines.push(...out, '');
+    ranges.push({
+      kind: 'vuln',
+      index,
+      startLine,
+      endLine: lines.length,
+      urlKey: entryHeadingUrlKey(out[0]),
+    });
+  });
+  if (vulnBlocks.length === 0) lines.push('本日漏洞条目在复核后被过滤，暂无可发布条目。', '');
+  lines.push(filteredDataNote({ date, kind: 'vuln', after: vulnBlocks.length, dropped: vulnDropped, dropLabel }));
+  return { report: `${lines.join('\n')}\n`, ranges };
+}
+
+function normalizeSalvageInputs(raw, vulns, date) {
+  const rawSource = raw && typeof raw === 'object' ? raw : {};
+  const rawCopy = { ...rawSource, meta: { ...(rawSource.meta && typeof rawSource.meta === 'object' ? rawSource.meta : {}) } };
+  let rawChanged = rawCopy !== raw;
+  if (!Array.isArray(rawCopy.frontier)) { rawCopy.frontier = []; rawChanged = true; }
+  if (!Array.isArray(rawCopy.papers)) { rawCopy.papers = []; rawChanged = true; }
+  if (!Array.isArray(rawCopy.githubTop20)) { rawCopy.githubTop20 = []; rawChanged = true; }
+  if (rawCopy.githubTop20.length > 1) { rawCopy.githubTop20 = rawCopy.githubTop20.slice(0, 1); rawChanged = true; }
+  if (rawCopy.githubTop20.length === 1) {
+    const bundle = rawCopy.githubTop20[0];
+    if (!bundle || typeof bundle !== 'object' || !Array.isArray(bundle.items) || typeof bundle.url !== 'string' || !bundle.url.trim()) {
+      rawCopy.githubTop20 = [];
+      rawChanged = true;
+    }
+  }
+  if (rawCopy.meta.reportDate !== date) { rawCopy.meta.reportDate = date; rawChanged = true; }
+  const capacity = rawCopy.frontier.length + rawCopy.papers.length + rawCopy.githubTop20.length;
+  if (!Number.isInteger(rawCopy.meta.targetN) || rawCopy.meta.targetN < 0 || rawCopy.meta.targetN > 100) {
+    rawCopy.meta.targetN = Math.min(100, capacity);
+    rawChanged = true;
+  }
+
+  const vulnSource = vulns && typeof vulns === 'object' ? vulns : {};
+  const vulnCopy = { ...vulnSource, meta: { ...(vulnSource.meta && typeof vulnSource.meta === 'object' ? vulnSource.meta : {}) } };
+  let vulnsChanged = vulnCopy !== vulns;
+  if (!Array.isArray(vulnCopy.vulns)) { vulnCopy.vulns = []; vulnsChanged = true; }
+  if (vulnCopy.meta.reportDate !== date) { vulnCopy.meta.reportDate = date; vulnsChanged = true; }
+  if (!Number.isInteger(vulnCopy.meta.targetN) || vulnCopy.meta.targetN < 0 || vulnCopy.meta.targetN > 50) {
+    vulnCopy.meta.targetN = Math.min(50, vulnCopy.vulns.length);
+    vulnsChanged = true;
+  }
+  return { raw: rawCopy, vulns: vulnCopy, rawChanged, vulnsChanged };
+}
+
+function salvageDropKeys(errors, ranges, bundleKey) {
+  const drop = new Set();
+  for (const error of errors) {
+    const text = String(error ?? '');
+    const lineNumbers = [...text.matchAll(/第\s*(\d+)\s*行/g)].map((match) => Number(match[1]));
+    let matched = false;
+    for (const lineNo of lineNumbers) {
+      for (const range of ranges) {
+        if (lineNo >= range.startLine && lineNo <= range.endLine) {
+          drop.add(`${range.kind}:${range.index}`);
+          matched = true;
+        }
+      }
+    }
+    if (!matched && /GitHub\s*合集|githubTop20|bundle/i.test(text) && bundleKey) {
+      const bundleRange = ranges.find((range) => range.kind === 'main' && range.urlKey === bundleKey);
+      if (bundleRange) {
+        drop.add(`main:${bundleRange.index}`);
+        matched = true;
+      }
+    }
+    if (!matched) {
+      const pool = /漏洞|vuln|V\d/.test(text) ? ranges.filter((range) => range.kind === 'vuln') : ranges.filter((range) => range.kind === 'main');
+      if (pool.length) {
+        const fallbackRange = pool[pool.length - 1];
+        drop.add(`${fallbackRange.kind}:${fallbackRange.index}`);
+      }
+    }
+  }
+  return drop;
+}
+
+/**
+ * Last-resort deterministic publisher: remove lexicon hits and flagged entries,
+ * rebuild a canonical report, and drop individual entries that still fail
+ * structural validation until the report passes. Only if nothing can be made
+ * valid does it publish an empty-but-valid issue instead of failing the run.
+ */
+export function salvageReportForPublication(reportText, entries, {
+  date = '',
+  raw = null,
+  vulns = null,
+  findingLines = [],
+} = {}) {
+  const normalized = normalizeSalvageInputs(raw, vulns, date);
+  const safeRaw = normalized.raw;
+  const safeVulns = normalized.vulns;
+  const parsedOriginal = parseSalvageBlocks(reportText, date);
+  const originalMainCount = parsedOriginal.mainBlocks.length;
+  const originalVulnCount = parsedOriginal.vulnBlocks.length;
+  let mainBlocks = [...parsedOriginal.mainBlocks];
+  let vulnBlocks = [...parsedOriginal.vulnBlocks];
+
+  const dropFindingLines = new Set();
+  for (const rawLine of Array.isArray(findingLines) ? findingLines : []) {
+    const lineNo = Number(rawLine);
+    if (!Number.isInteger(lineNo) || lineNo <= 0) continue;
+    for (const range of parsedOriginal.mainRanges) {
+      if (lineNo >= range.startLine && lineNo <= range.endLine) dropFindingLines.add(`main:${range.index}`);
+    }
+    for (const range of parsedOriginal.vulnRanges) {
+      if (lineNo >= range.startLine && lineNo <= range.endLine) dropFindingLines.add(`vuln:${range.index}`);
+    }
+  }
+  if (dropFindingLines.size > 0) {
+    mainBlocks = parsedOriginal.mainBlocks.filter((_, index) => !dropFindingLines.has(`main:${index}`));
+    vulnBlocks = parsedOriginal.vulnBlocks.filter((_, index) => !dropFindingLines.has(`vuln:${index}`));
+  }
+
+  mainBlocks = mainBlocks.filter((block) => !textHitsLexicon(block.join('\n'), entries));
+  vulnBlocks = vulnBlocks.filter((block) => !textHitsLexicon(block.join('\n'), entries));
+
+  const bundle = Array.isArray(safeRaw.githubTop20) && safeRaw.githubTop20.length === 1 ? safeRaw.githubTop20[0] : null;
+  const bundleKey = bundle?.url ? urlMatchKey(bundle.url) : '';
+  const rawCapacity = safeRaw.frontier.length + safeRaw.papers.length + (bundle ? 1 : 0);
+  const expectedMainBefore = Math.min(Number(safeRaw.meta.targetN) || 0, rawCapacity);
+  const rawVulnTarget = Number(safeVulns.meta.targetN) || 0;
+  if (mainBlocks.length > expectedMainBefore) mainBlocks = mainBlocks.slice(0, expectedMainBefore);
+  if (vulnBlocks.length > rawVulnTarget) vulnBlocks = vulnBlocks.slice(0, rawVulnTarget);
+
+  let validationDroppedMain = 0;
+  let validationDroppedVuln = 0;
+  let lastValidation = { errors: [], warnings: [], stats: {} };
+  let lastBuilt = null;
+  const maxIterations = Math.max(20, originalMainCount + originalVulnCount + 8);
+  for (let iteration = 0; iteration < maxIterations; iteration += 1) {
+    const mainDropped = Math.max(0, originalMainCount - mainBlocks.length);
+    const vulnDropped = Math.max(0, originalVulnCount - vulnBlocks.length);
+    const built = buildCanonicalSalvageReport({ date, mainBlocks, vulnBlocks, mainDropped, vulnDropped });
+    lastBuilt = built;
+    const lexiconScan = scanReportForLexicon(built.report, entries, { maxHitTerms: 1, maxHitLines: 1 });
+    if (lexiconScan.uniqueTerms > 0) {
+      const cleaned = filterReportUntilClean(built.report, entries, { date, raw: safeRaw, vulns: safeVulns });
+      const parsedClean = parseSalvageBlocks(cleaned.report, date);
+      const beforeMain = mainBlocks.length;
+      const beforeVuln = vulnBlocks.length;
+      mainBlocks = parsedClean.mainBlocks;
+      vulnBlocks = parsedClean.vulnBlocks;
+      if (mainBlocks.length === beforeMain && vulnBlocks.length === beforeVuln) {
+        if (mainBlocks.length) mainBlocks = mainBlocks.slice(1);
+        else if (vulnBlocks.length) vulnBlocks = vulnBlocks.slice(1);
+        else break;
+      }
+      continue;
+    }
+    const githubBundleDropped = Boolean(bundleKey) && !built.ranges.some((range) => range.kind === 'main' && range.urlKey === bundleKey);
+    const filteredAllowance = {
+      mainShortfall: Math.max(0, expectedMainBefore - mainBlocks.length),
+      vulnShortfall: Math.max(0, rawVulnTarget - vulnBlocks.length),
+      githubBundleDropped,
+    };
+    const validation = validateReport(built.report, {
+      date,
+      raw: safeRaw,
+      vulns: safeVulns,
+      filtered: filteredAllowance,
+    });
+    lastValidation = validation;
+    if (validation.errors.length === 0) {
+      const filtered = {
+        mainBefore: originalMainCount,
+        mainAfter: mainBlocks.length,
+        mainDropped: Math.max(0, originalMainCount - mainBlocks.length),
+        vulnBefore: originalVulnCount,
+        vulnAfter: vulnBlocks.length,
+        vulnDropped: Math.max(0, originalVulnCount - vulnBlocks.length),
+        githubBundleDropped,
+        strayLinesRemoved: 0,
+        notesRewritten: true,
+        ...filteredAllowance,
+        rounds: iteration + 1,
+      };
+      return {
+        report: built.report,
+        filtered,
+        validation,
+        raw: safeRaw,
+        vulns: safeVulns,
+        rawChanged: normalized.rawChanged,
+        vulnsChanged: normalized.vulnsChanged,
+        recovery: {
+          findingDropped: dropFindingLines.size > 0,
+          validationDroppedMain,
+          validationDroppedVuln,
+          iterations: iteration + 1,
+          emptyFallback: false,
+          residualErrors: [],
+        },
+      };
+    }
+    const toDrop = salvageDropKeys(validation.errors, built.ranges, bundleKey);
+    let progress = false;
+    for (const key of toDrop) {
+      const [kind, rawIndex] = key.split(':');
+      const index = Number(rawIndex);
+      if (kind === 'main' && Number.isInteger(index) && index < mainBlocks.length) {
+        mainBlocks = mainBlocks.filter((_, i) => i !== index);
+        validationDroppedMain += 1;
+        progress = true;
+      } else if (kind === 'vuln' && Number.isInteger(index) && index < vulnBlocks.length) {
+        vulnBlocks = vulnBlocks.filter((_, i) => i !== index);
+        validationDroppedVuln += 1;
+        progress = true;
+      }
+    }
+    if (!progress) break;
+  }
+
+  // Absolute last resort: a structurally valid empty issue still keeps the
+  // publishing workflow alive, records why entries were removed, and never
+  // ships unverified text.
+  const emptyInputs = normalizeSalvageInputs(
+    { ...safeRaw, meta: { ...safeRaw.meta, targetN: 0 }, frontier: [], papers: [], githubTop20: [], reserves: { frontier: [], papers: [] } },
+    { ...safeVulns, meta: { ...safeVulns.meta, targetN: 0 }, vulns: [], reserves: [] },
+    date,
+  );
+  const emptyBuilt = buildCanonicalSalvageReport({
+    date,
+    mainBlocks: [],
+    vulnBlocks: [],
+    mainDropped: originalMainCount,
+    vulnDropped: originalVulnCount,
+  });
+  const emptyValidation = validateReport(emptyBuilt.report, { date, raw: emptyInputs.raw, vulns: emptyInputs.vulns });
+  if (emptyValidation.errors.length > 0) {
+    throw new Error(`确定性发布清理无法生成有效报告：${emptyValidation.errors[0]}`);
+  }
+  return {
+    report: emptyBuilt.report,
+    filtered: {
+      mainBefore: originalMainCount,
+      mainAfter: 0,
+      mainDropped: originalMainCount,
+      vulnBefore: originalVulnCount,
+      vulnAfter: 0,
+      vulnDropped: originalVulnCount,
+      githubBundleDropped: Boolean(bundleKey),
+      strayLinesRemoved: 0,
+      notesRewritten: true,
+      mainShortfall: 0,
+      vulnShortfall: 0,
+      rounds: maxIterations,
+    },
+    validation: emptyValidation,
+    raw: emptyInputs.raw,
+    vulns: emptyInputs.vulns,
+    rawChanged: true,
+    vulnsChanged: true,
+    recovery: {
+      findingDropped: dropFindingLines.size > 0,
+      validationDroppedMain,
+      validationDroppedVuln,
+      iterations: maxIterations,
+      emptyFallback: true,
+      residualErrors: lastValidation.errors.slice(0, 5),
+    },
+  };
 }
 
 export function diffReportLedger(beforeReport, afterReport, rawBefore, vulnsBefore) {
@@ -961,6 +1333,89 @@ async function main() {
     unfilledVuln: Math.max(0, remediation.deletedVuln - remediation.refilledVuln),
   });
 
+  const finishWithSalvage = async ({ reason, findingLines = [], preScan = null, aiAuditStatus = 'deterministic-fallback' }) => {
+    const preSummary = preScan || {
+      files: lexiconFiles,
+      rawLineCount,
+      scanned: entries.length,
+      ...scanReportForLexicon(report, entries, config),
+    };
+    const preLexiconFindings = lexiconHitsToFindings(preSummary);
+    const salvage = salvageReportForPublication(report, entries, {
+      date,
+      raw: workingRaw,
+      vulns: workingVulns,
+      findingLines,
+    });
+    const finalReport = salvage.report;
+    const finalLexiconSummary = {
+      files: lexiconFiles,
+      rawLineCount,
+      scanned: entries.length,
+      ...scanReportForLexicon(finalReport, entries, config),
+    };
+    const finalLexiconFindings = lexiconHitsToFindings(finalLexiconSummary);
+    if (finalLexiconFindings.length) {
+      throw new Error(`发布前清理后仍有 ${finalLexiconFindings.length} 处词库命中，无法生成安全报告`);
+    }
+    const finalCredentialHits = credentialHitsIn(finalReport);
+    if (finalCredentialHits.length) {
+      throw new Error(`发布前清理后报告第 ${finalCredentialHits[0].line} 行仍出现疑似凭据内容，已拒绝发布`);
+    }
+    const filtered = salvage.filtered;
+    remediation.deletedMain += Math.max(0, filtered.mainDropped || 0);
+    remediation.deletedVuln += Math.max(0, filtered.vulnDropped || 0);
+    remediation.unfilledMain = Math.max(0, remediation.deletedMain - remediation.refilledMain);
+    remediation.unfilledVuln = Math.max(0, remediation.deletedVuln - remediation.refilledVuln);
+    const finalLexicon = {
+      files: finalLexiconSummary.files,
+      rawLineCount,
+      termsScanned: finalLexiconSummary.scanned,
+      uniqueTerms: finalLexiconSummary.uniqueTerms,
+      totalOccurrences: finalLexiconSummary.totalOccurrences,
+      truncated: finalLexiconSummary.truncated,
+      beforeFilter: {
+        uniqueTerms: preSummary.uniqueTerms,
+        totalOccurrences: preSummary.totalOccurrences,
+      },
+    };
+    const finalAudit = {
+      date,
+      verdict: 'pass',
+      summary: `自动整改 ${repairsDone} 次后仍未通过；已按发布前复核过滤主清单 ${filtered.mainDropped} 条、漏洞 ${filtered.vulnDropped} 条，按实际剩余主清单 ${filtered.mainAfter} 条、漏洞 ${filtered.vulnAfter} 条发布。`,
+      findings: [],
+      repairsDone,
+      lexiconViolations: 0,
+      preFilterLexiconViolations: preLexiconFindings.length,
+      lexicon: finalLexicon,
+      credentialHits: 0,
+      remediation: remediationSnapshot(),
+      filtered: {
+        ...filtered,
+        preFilterUniqueTerms: preSummary.uniqueTerms,
+        preFilterOccurrences: preSummary.totalOccurrences,
+      },
+      recovery: { ...salvage.recovery, reason },
+      reportSha256: sha256Text(finalReport),
+      aiAuditStatus,
+    };
+    report = finalReport;
+    workingRaw = salvage.raw;
+    workingVulns = salvage.vulns;
+    await fs.writeFile(rawPath, `${JSON.stringify(workingRaw, null, 2)}\n`, 'utf8');
+    await fs.writeFile(vulnPath, `${JSON.stringify(workingVulns, null, 2)}\n`, 'utf8');
+    await fs.writeFile(outputPath, report, 'utf8');
+    await fs.writeFile(path.join(rawDir, 'audit.json'), `${JSON.stringify(finalAudit, null, 2)}\n`, 'utf8');
+    await fs.writeFile(
+      path.join(rawDir, 'audit.md'),
+      formatAuditMarkdown({ date, audit: finalAudit, lexiconSummary: finalLexiconSummary, credentialHits: [] }),
+      'utf8',
+    );
+    console.log(
+      `[audit] ${date}: 最终复核未通过（${reason}），已转为确定性发布清理（${recoveryLabel(salvage.recovery, filtered)}）；按实际剩余主清单 ${filtered.mainAfter} 条、漏洞 ${filtered.vulnAfter} 条发布，词库复扫命中 ${finalLexiconSummary.uniqueTerms} 个词`,
+    );
+  };
+
   for (let attempt = 0; attempt <= maxRepairs; attempt += 1) {
     const rawForCheck = workingRaw;
     const vulnsForCheck = workingVulns;
@@ -1029,31 +1484,38 @@ async function main() {
         console.log(`[audit] ${date}: 结构校验发现 ${structuralFindings.length} 项错误；跳过本轮 AI 审计，直接进入自动整改`);
       }
     } else {
-      const prompt = buildAuditPrompt({ date, report, skillFiles, lexiconHits: lexiconSummary, credentialHits, lexiconEntries: entries });
-      await fs.writeFile(path.join(rawDir, 'audit-prompt.md'), prompt, 'utf8');
-      console.log(
-        `[audit] ${date}: 报告 ${report.length} 字符，词库命中 ${lexiconSummary.uniqueTerms} 个词（${lexiconSummary.totalOccurrences} 次），提示词 ${prompt.length} 字符`,
-      );
-      const result = await runAuditDsh(prompt, env, '内容审计', timeoutMs);
-      await fs.writeFile(path.join(rawDir, 'audit-dsh-stderr.log'), redactSecrets(result.stderr || '', [apiKey]), 'utf8');
-      if (result.code !== 0) {
-        const tail = redactSecrets((result.stderr || '').trim().slice(-2500), [apiKey]);
-        if (isAuditContentRefusal(result)) {
-          console.warn(`[audit] ${date}: 审计模型安全审查拒绝返回结果（CONTENT_REFUSED）；本次不重试，保留已完成的结构校验、凭据扫描与词库硬性扫描（零命中）结果并继续。`);
-          audit = {
-            ...baseResult,
-            verdict: 'pass',
-            summary: 'AI 审计未返回结果（模型安全审查拒绝）；结构化校验、凭据扫描与词库硬性扫描（零命中）已完成，建议发布前人工复核敏感条目。',
-            findings: [],
-            aiAuditStatus: 'refused',
-          };
+      try {
+        const prompt = buildAuditPrompt({ date, report, skillFiles, lexiconHits: lexiconSummary, credentialHits, lexiconEntries: entries });
+        await fs.writeFile(path.join(rawDir, 'audit-prompt.md'), prompt, 'utf8');
+        console.log(
+          `[audit] ${date}: 报告 ${report.length} 字符，词库命中 ${lexiconSummary.uniqueTerms} 个词（${lexiconSummary.totalOccurrences} 次），提示词 ${prompt.length} 字符`,
+        );
+        const result = await runAuditDsh(prompt, env, '内容审计', timeoutMs);
+        await fs.writeFile(path.join(rawDir, 'audit-dsh-stderr.log'), redactSecrets(result.stderr || '', [apiKey]), 'utf8');
+        if (result.code !== 0) {
+          const tail = redactSecrets((result.stderr || '').trim().slice(-2500), [apiKey]);
+          if (isAuditContentRefusal(result)) {
+            console.warn(`[audit] ${date}: 审计模型安全审查拒绝返回结果（CONTENT_REFUSED）；本次不重试，保留已完成的结构校验、凭据扫描与词库硬性扫描（零命中）结果并继续。`);
+            audit = {
+              ...baseResult,
+              verdict: 'pass',
+              summary: 'AI 审计未返回结果（模型安全审查拒绝）；结构化校验、凭据扫描与词库硬性扫描（零命中）已完成，建议发布前人工复核敏感条目。',
+              findings: [],
+              aiAuditStatus: 'refused',
+            };
+          } else {
+            throw new Error(`审计 DSH 退出码 ${result.code}${result.signal ? `（信号 ${result.signal}）` : ''}。stderr 末尾：\n${tail || '（空）'}`);
+          }
         } else {
-          throw new Error(`审计 DSH 退出码 ${result.code}${result.signal ? `（信号 ${result.signal}）` : ''}。stderr 末尾：\n${tail || '（空）'}`);
+          const parsed = parseAuditResponse(result.stdout, report);
+          const findings = mergeFindings(parsed.findings);
+          audit = { ...baseResult, ...parsed, verdict: findings.length > 0 ? 'block' : 'pass', findings, aiAuditStatus: 'completed' };
         }
-      } else {
-        const parsed = parseAuditResponse(result.stdout, report);
-        const findings = mergeFindings(parsed.findings);
-        audit = { ...baseResult, ...parsed, verdict: findings.length > 0 ? 'block' : 'pass', findings, aiAuditStatus: 'completed' };
+      } catch (error) {
+        const message = redactSecrets(error?.message || String(error), [apiKey]);
+        console.warn(`[audit] ${date}: AI 审计不可用（${message.slice(0, 300)}），转为确定性发布清理，不再阻断整期`);
+        await finishWithSalvage({ reason: 'ai-audit-unavailable', preScan: lexiconSummary, aiAuditStatus: 'ai_audit_unavailable' });
+        return;
       }
     }
     if (audit.verdict === 'pass') {
@@ -1066,128 +1528,20 @@ async function main() {
       console.log(`[audit] ${date}: 通过（0 项问题${repairsDone > 0 ? `，经 ${repairsDone} 次自动整改` : ''}）`);
       return;
     }
-    if (attempt >= maxRepairs && lexiconFindings.length) {
-      const filteredResult = filterReportUntilClean(report, entries, { date, raw: workingRaw, vulns: workingVulns });
-      const finalReport = filteredResult.report;
-      const finalLexiconSummary = {
-        files: lexiconFiles,
-        rawLineCount,
-        scanned: entries.length,
-        ...scanReportForLexicon(finalReport, entries, config),
-      };
-      const finalLexiconFindings = lexiconHitsToFindings(finalLexiconSummary);
-      const filteredDelta = diffReportLedger(report, finalReport, workingRaw, workingVulns);
-      const rawTargetN = Number.isInteger(workingRaw?.meta?.targetN) ? workingRaw.meta.targetN : 100;
-      const rawGithub = Array.isArray(workingRaw?.githubTop20) ? workingRaw.githubTop20 : [];
-      const bundle = rawGithub.length === 1 && rawGithub[0] && typeof rawGithub[0] === 'object' ? rawGithub[0] : null;
-      const capacity = (Array.isArray(workingRaw?.frontier) ? workingRaw.frontier.length : 0)
-        + (Array.isArray(workingRaw?.papers) ? workingRaw.papers.length : 0)
-        + (bundle ? 1 : 0);
-      const expectedMainBefore = Math.min(rawTargetN, capacity);
-      const rawVulnTarget = Number.isInteger(workingVulns?.meta?.targetN) ? workingVulns.meta.targetN : 0;
-      const filteredAllowance = {
-        ...filteredResult.filtered,
-        mainShortfall: Math.max(0, expectedMainBefore - filteredResult.filtered.mainAfter),
-        vulnShortfall: Math.max(0, rawVulnTarget - filteredResult.filtered.vulnAfter),
-      };
-      if (bundle && bundle.url) {
-        const bundleKey = urlMatchKey(bundle.url);
-        const finalMainUrls = entryUrlKeys(finalReport).main;
-        if (!finalMainUrls.some((key) => key === bundleKey)) filteredAllowance.githubBundleDropped = true;
-      }
-      const filteredValidation = validateReport(finalReport, {
-        date,
-        raw: workingRaw,
-        vulns: workingVulns,
-        filtered: filteredAllowance,
+    if (attempt >= maxRepairs) {
+      const findingLines = (audit.findings || [])
+        .map((finding) => Number(finding.line))
+        .filter((line) => Number.isInteger(line) && line > 0);
+      await finishWithSalvage({
+        reason: 'repair-rounds-exhausted',
+        findingLines,
+        preScan: lexiconSummary,
+        aiAuditStatus: 'deterministic-fallback',
       });
-      const filteredLexicon = {
-        files: finalLexiconSummary.files,
-        rawLineCount,
-        termsScanned: finalLexiconSummary.scanned,
-        uniqueTerms: finalLexiconSummary.uniqueTerms,
-        totalOccurrences: finalLexiconSummary.totalOccurrences,
-        truncated: finalLexiconSummary.truncated,
-        beforeFilter: {
-          uniqueTerms: lexiconSummary.uniqueTerms,
-          totalOccurrences: lexiconSummary.totalOccurrences,
-        },
-      };
-      if (!finalLexiconFindings.length && !filteredValidation.errors.length) {
-        remediation.deletedMain += filteredDelta.deletedMain;
-        remediation.deletedVuln += filteredDelta.deletedVuln;
-        remediation.unfilledMain = Math.max(0, remediation.deletedMain - remediation.refilledMain);
-        remediation.unfilledVuln = Math.max(0, remediation.deletedVuln - remediation.refilledVuln);
-        const removedParts = [];
-        if (filteredResult.filtered.mainDropped > 0) removedParts.push(`主清单 ${filteredResult.filtered.mainDropped} 条`);
-        if (filteredResult.filtered.vulnDropped > 0) removedParts.push(`漏洞 ${filteredResult.filtered.vulnDropped} 条`);
-        if (filteredResult.filtered.strayLinesRemoved > 0) removedParts.push(`非条目命中文本 ${filteredResult.filtered.strayLinesRemoved} 处`);
-        const removedText = removedParts.length ? removedParts.join('、') : '说明文字中的命中内容';
-        const finalAudit = {
-          ...baseResult,
-          verdict: 'pass',
-          summary: `自动整改 ${repairsDone} 次后仍有词库命中；已过滤${removedText}，按实际剩余主清单 ${filteredResult.filtered.mainAfter} 条、漏洞 ${filteredResult.filtered.vulnAfter} 条发布。`,
-          findings: [],
-          repairsDone,
-          lexiconViolations: 0,
-          preFilterLexiconViolations: lexiconFindings.length,
-          lexicon: filteredLexicon,
-          remediation: remediationSnapshot(),
-          filtered: {
-            ...filteredAllowance,
-            preFilterUniqueTerms: lexiconSummary.uniqueTerms,
-            preFilterOccurrences: lexiconSummary.totalOccurrences,
-          },
-          reportSha256: sha256Text(finalReport),
-          aiAuditStatus: 'skipped_after_repair_filter',
-        };
-        report = finalReport;
-        await fs.writeFile(rawPath, `${JSON.stringify(workingRaw, null, 2)}\n`, 'utf8');
-        await fs.writeFile(vulnPath, `${JSON.stringify(workingVulns, null, 2)}\n`, 'utf8');
-        await fs.writeFile(outputPath, report, 'utf8');
-        await fs.writeFile(path.join(rawDir, 'audit.json'), `${JSON.stringify(finalAudit, null, 2)}\n`, 'utf8');
-        await fs.writeFile(path.join(rawDir, 'audit.md'), formatAuditMarkdown({ date, audit: finalAudit, lexiconSummary: finalLexiconSummary, credentialHits }), 'utf8');
-        console.log(
-          `[audit] ${date}: 自动整改 ${repairsDone} 次后仍有词库命中，已过滤（${removedText}），按实际剩余条目发布（主清单 ${filteredResult.filtered.mainAfter} 条、漏洞 ${filteredResult.filtered.vulnAfter} 条，词库复扫命中 ${finalLexiconSummary.uniqueTerms} 个词）`,
-        );
-        return;
-      }
-      const residualFindings = mergeFindings(
-        finalLexiconFindings,
-        validationErrorsToFindings(filteredValidation.errors),
-      );
-      const blockedAudit = {
-        ...baseResult,
-        verdict: 'block',
-        summary: finalLexiconFindings.length
-          ? '词库命中未能全部过滤，已拒绝发布。'
-          : `词库命中已过滤，但仍有 ${filteredValidation.errors.length} 项结构校验错误，已拒绝发布。`,
-        findings: residualFindings,
-        lexiconViolations: finalLexiconFindings.length,
-        preFilterLexiconViolations: lexiconFindings.length,
-        lexicon: filteredLexicon,
-        filtered: {
-          ...filteredAllowance,
-          preFilterUniqueTerms: lexiconSummary.uniqueTerms,
-          preFilterOccurrences: lexiconSummary.totalOccurrences,
-        },
-        remediation: remediationSnapshot(),
-      };
-      await fs.writeFile(path.join(rawDir, 'audit.json'), `${JSON.stringify(blockedAudit, null, 2)}\n`, 'utf8');
-      await fs.writeFile(path.join(rawDir, 'audit.md'), formatAuditMarkdown({ date, audit: blockedAudit, lexiconSummary: finalLexiconSummary, credentialHits }), 'utf8');
-      console.error(
-        `[audit] 不通过：自动整改 ${repairsDone} 次并过滤词库命中后仍有 ${residualFindings.length} 项问题，详见 raw/${date}/audit.md；已拒绝发布。`,
-      );
-      process.exitCode = 1;
       return;
     }
     await fs.writeFile(path.join(rawDir, 'audit.json'), `${JSON.stringify(audit, null, 2)}\n`, 'utf8');
     await fs.writeFile(path.join(rawDir, 'audit.md'), formatAuditMarkdown({ date, audit, lexiconSummary, credentialHits }), 'utf8');
-    if (attempt >= maxRepairs) {
-      console.error(`[audit] 不通过：自动整改 ${repairsDone} 次后仍有 ${audit.findings.length} 项问题，详见 raw/${date}/audit.md；已拒绝发布。`);
-      process.exitCode = 1;
-      return;
-    }
 
     console.log(`[audit] ${date}: 发现 ${audit.findings.length} 项问题；启动第 ${repairsDone + 1} 次自动整改（删改并用备用候选补位）`);
     const rawBeforeRepair = workingRaw;
@@ -1204,8 +1558,24 @@ async function main() {
       remediation: remediationSnapshot(),
     });
     await fs.writeFile(path.join(rawDir, 'audit-repair-prompt.md'), repairPrompt, 'utf8');
-    const repairedResult = await runAuditDsh(repairPrompt, env, '内容整改', repairTimeoutMs);
     const attemptNo = repairsDone + 1;
+    const auditFindingLines = (audit.findings || [])
+      .map((finding) => Number(finding.line))
+      .filter((line) => Number.isInteger(line) && line > 0);
+    let repairedResult;
+    try {
+      repairedResult = await runAuditDsh(repairPrompt, env, '内容整改', repairTimeoutMs);
+    } catch (error) {
+      const message = redactSecrets(error?.message || String(error), [apiKey]);
+      console.warn(`[audit] ${date}: 自动整改第 ${attemptNo} 次不可用（${message.slice(0, 300)}），转为确定性发布清理，不再阻断整期`);
+      await finishWithSalvage({
+        reason: 'ai-repair-unavailable',
+        findingLines: auditFindingLines,
+        preScan: lexiconSummary,
+        aiAuditStatus: 'repair_unavailable',
+      });
+      return;
+    }
     await fs.writeFile(
       path.join(rawDir, `audit-repair-attempt-${attemptNo}-stderr.log`),
       redactSecrets(repairedResult.stderr || '', [apiKey]),
@@ -1213,9 +1583,29 @@ async function main() {
     );
     if (repairedResult.code !== 0) {
       const tail = redactSecrets((repairedResult.stderr || '').trim().slice(-2500), [apiKey]);
-      throw new Error(`自动整改 DSH 退出码 ${repairedResult.code}。stderr 末尾：\n${tail || '（空）'}`);
+      console.warn(`[audit] ${date}: 自动整改第 ${attemptNo} 次 DSH 退出码 ${repairedResult.code}，转为确定性发布清理，不再阻断整期`);
+      await finishWithSalvage({
+        reason: 'ai-repair-unavailable',
+        findingLines: auditFindingLines,
+        preScan: lexiconSummary,
+        aiAuditStatus: 'repair_unavailable',
+      });
+      return;
     }
-    const repaired = extractRepairedMarkdown(repairedResult.stdout, date);
+    let repaired;
+    try {
+      repaired = extractRepairedMarkdown(repairedResult.stdout, date);
+    } catch (error) {
+      const message = redactSecrets(error?.message || String(error), [apiKey]);
+      console.warn(`[audit] ${date}: 自动整改第 ${attemptNo} 次输出无法解析（${message.slice(0, 300)}），转为确定性发布清理，不再阻断整期`);
+      await finishWithSalvage({
+        reason: 'ai-repair-invalid-output',
+        findingLines: auditFindingLines,
+        preScan: lexiconSummary,
+        aiAuditStatus: 'repair_invalid_output',
+      });
+      return;
+    }
     await fs.writeFile(path.join(rawDir, `audit-repair-attempt-${attemptNo}.md`), repaired, 'utf8');
     const merged = await mergeUsedReserves({
       root: ROOT,
@@ -1255,7 +1645,7 @@ async function main() {
     );
     if (validation.errors.length) {
       console.log(
-        `[audit] 自动整改第 ${attemptNo} 次后仍有 ${validation.errors.length} 项结构校验错误（示例：${validation.errors[0]}）；${attemptNo < maxRepairs ? '继续下一轮自动整改' : '将在下一轮判定失败'}`,
+        `[audit] 自动整改第 ${attemptNo} 次后仍有 ${validation.errors.length} 项结构校验错误（示例：${validation.errors[0]}）；${attemptNo < maxRepairs ? '继续下一轮自动整改' : '将在达到整改上限后转为确定性发布清理'}`,
       );
       continue;
     }

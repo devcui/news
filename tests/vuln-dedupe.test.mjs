@@ -156,6 +156,16 @@ test('vulnKeys: fully lowercase normalized keys for CVE, GHSA, aliases, advisory
   // Explicit dedupeKeys are normalized and merged.
   assert.ok(vulnKeys({ dedupeKeys: ['CVE-2026-9999', 'https://Example.com/x/'] }).includes('cve:cve-2026-9999'));
   assert.ok(vulnKeys({ dedupeKeys: ['CVE-2026-9999', 'https://Example.com/x/'] }).includes('url:https://example.com/x'));
+  // Title keys use the same idempotent normalization as the main dedupe path.
+  const rawCombiningTitle = 'İ\u0327AΑΟi\u00a0 remote code execution';
+  const normalizedCombiningTitle = 'i\u0327\u0307aαοi remote code execution';
+  assert.deepEqual(vulnKeys({ title: rawCombiningTitle }), [`title:${normalizedCombiningTitle}`]);
+  assert.deepEqual(vulnKeys({ title: rawCombiningTitle }), vulnKeys({ title: normalizedCombiningTitle }));
+  // Alias tokens use the same idempotent path.
+  const rawCombiningAlias = 'İ\u0327AΑΟi\u00a0X';
+  const normalizedCombiningAlias = 'i\u0327\u0307aαοi x';
+  assert.ok(vulnKeys({ aliases: [rawCombiningAlias] }).includes(`alias:${normalizedCombiningAlias}`));
+  assert.deepEqual(vulnKeys({ aliases: [rawCombiningAlias] }), vulnKeys({ aliases: [normalizedCombiningAlias] }));
   assert.deepEqual(vulnKeys(null), []);
   assert.deepEqual(vulnKeys('not-an-object'), []);
   assert.deepEqual(vulnKeys({}), []);

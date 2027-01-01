@@ -217,8 +217,10 @@ export function urlKey(rawUrl) {
 /**
  * Normalize a title for comparison: NFKC, lowercase, strip apostrophes,
  * replace Unicode punctuation/symbols/control chars with spaces, collapse
- * whitespace. CJK punctuation and full-width forms are handled by the Unicode
- * property escapes and NFKC.
+ * whitespace, and normalize once more at the end. The final NFKC pass makes
+ * the result idempotent even when lowercasing exposes combining marks whose
+ * canonical order differs from the first pass. CJK punctuation and full-width
+ * forms are handled by the Unicode property escapes and NFKC.
  */
 export function normalizeTitle(rawTitle) {
   return String(rawTitle ?? '')
@@ -227,7 +229,8 @@ export function normalizeTitle(rawTitle) {
     .replace(/['’`]/gu, '')
     .replace(/[\p{P}\p{S}\p{C}]+/gu, ' ')
     .replace(/\s+/gu, ' ')
-    .trim();
+    .trim()
+    .normalize('NFKC');
 }
 
 /**

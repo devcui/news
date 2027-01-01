@@ -642,57 +642,174 @@ test('涉政词库的短词不误伤长医学词，单独的涉政词仍会被�
   }
 });
 
-test('an audit refusal is terminal on the first refusal and produces no report, no audit and no state', async () => {
+test('an audit refusal falls back to deterministic publication on the first refusal and still records state', async () => {
   const root = await tempPipeline();
   try {
     let auditCalls = 0;
-    const collectImpl = async () => ({ date: DATE, generatedAt: new Date().toISOString(), diagnostics: [], candidates: [candidate], counts: { news: 1, papers: 0 } });
-    await assert.rejects(
-      runMedical({
-        date: DATE,
-        root,
-        env: { DEEPSEEK_API_KEY: 'test-key' },
-        collectImpl,
-        dsh: async (prompt, { label }) => {
-          if (label.includes('中文总结')) return JSON.stringify({ items: [validItem] });
-          auditCalls += 1;
-          throw new DshRefusalError('CONTENT_REFUSED');
-        },
-        logger: () => {},
-      }),
-      /立即停止，不重试、不发布/,
-    );
+    const collectImpl = async () => ({ date: DATE, generatedAt: new Date().toISOString(), diagnostics: [{ source: 'x', ok: true, items: 1 }], candidates: [candidate], counts: { news: 1, papers: 0 } });
+    const result = await runMedical({
+      date: DATE,
+      root,
+      env: { DEEPSEEK_API_KEY: 'test-key' },
+      collectImpl,
+      dsh: async (prompt, { label }) => {
+        if (label.includes('中文总结')) return JSON.stringify({ items: [validItem] });
+        auditCalls += 1;
+        throw new DshRefusalError('CONTENT_REFUSED');
+      },
+      logger: () => {},
+    });
     assert.equal(auditCalls, 1);
-    await assert.rejects(fs.stat(path.join(root, 'reports', 'medical', '2026-12', '2026_12_31.md')), /ENOENT/);
-    await assert.rejects(fs.stat(path.join(root, 'audits', 'medical', '2026-12', '2026_12_31.json')), /ENOENT/);
-    await assert.rejects(fs.stat(path.join(root, 'state', 'medical', 'seen.json')), /ENOENT/);
+    assert.equal(result.selected, 1);
+    const verified = await verifyPublishedReport({ date: DATE, root });
+    assert.equal(verified.record.auditMode, 'deterministic-fallback');
+    assert.equal(verified.record.fallbackReason, 'AUDIT_REFUSED');
+    assert.deepEqual(verified.record.auditedItemIds, []);
+    assert.deepEqual(verified.record.itemIds, ['c1']);
+    assert.match(verified.report, /新型固态电池材料/);
+    const state = JSON.parse(await fs.readFile(path.join(root, 'state', 'medical', 'seen.json'), 'utf8'));
+    assert.equal(state.entries[candidate.key], DATE);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
 
-test('an audit refusal can never become a pass on a later attempt', async () => {
+test('a refusal publishes via deterministic fallback and never becomes a model pass on a later attempt', async () => {
   const root = await tempPipeline();
   try {
     let auditCalls = 0;
-    await assert.rejects(
-      runMedical({
-        date: DATE,
-        root,
-        env: { DEEPSEEK_API_KEY: 'test-key' },
-        collectImpl: async () => ({ date: DATE, generatedAt: new Date().toISOString(), diagnostics: [{ source: 'x', ok: true, items: 1 }], candidates: [candidate], counts: { news: 1, papers: 0 } }),
-        dsh: async (prompt, { label }) => {
-          if (label.includes('中文总结')) return JSON.stringify({ items: [validItem] });
-          auditCalls += 1;
-          if (auditCalls === 1) throw new DshRefusalError('CONTENT_REFUSED');
-          return fakeAudit(prompt);
-        },
-        logger: () => {},
-      }),
-      /立即停止，不重试、不发布/,
-    );
+    const result = await runMedical({
+      date: DATE,
+      root,
+      env: { DEEPSEEK_API_KEY: 'test-key' },
+      collectImpl: async () => ({ date: DATE, generatedAt: new Date().toISOString(), diagnostics: [{ source: 'x', ok: true, items: 1 }], candidates: [candidate], counts: { news: 1, papers: 0 } }),
+      dsh: async (prompt, { label }) => {
+        if (label.includes('中文总结')) return JSON.stringify({ items: [validItem] });
+        auditCalls += 1;
+        if (auditCalls === 1) throw new DshRefusalError('CONTENT_REFUSED');
+        return fakeAudit(prompt);
+      },
+      logger: () => {},
+    });
     assert.equal(auditCalls, 1);
-    await assert.rejects(fs.stat(path.join(root, 'reports', 'medical', '2026-12', '2026_12_31.md')), /ENOENT/);
+    assert.equal(result.selected, 1);
+    const verified = await verifyPublishedReport({ date: DATE, root });
+    assert.equal(verified.record.auditMode, 'deterministic-fallback');
+    assert.equal(verified.record.fallbackReason, 'AUDIT_REFUSED');
+    assert.equal(verified.record.auditCalls, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('semantic audit failure after repair rounds drops pointed items and publishes deterministic fallback', async () => {
+  const root = await tempPipeline();
+  try {
+    let auditCalls = 0;
+    let summaryCalls = 0;
+    const result = await auditAndFinalize({
+      date: DATE,
+      summary: { items: [validItem] },
+      candidates: [candidate],
+      root,
+      env: { DEEPSEEK_API_KEY: 'test-key' },
+      maxRepairAttempts: 1,
+      dsh: async (prompt, { label }) => {
+        if (label.includes('中文总结') || label.includes('补位写作')) {
+          summaryCalls += 1;
+          return JSON.stringify({ items: [validItem] });
+        }
+        auditCalls += 1;
+        return fakeAudit(prompt, { blockFirst: true });
+      },
+      rawDir: path.join(root, 'raw', 'medical', DATE, 'audit'),
+      logger: () => {},
+    });
+    assert.equal(auditCalls, 2);
+    assert.equal(summaryCalls, 1);
+    assert.equal(result.record.auditMode, 'deterministic-fallback');
+    assert.equal(result.record.fallbackReason, 'AUDIT_BLOCKED_AFTER_REPAIRS');
+    assert.deepEqual(result.record.itemIds, []);
+    assert.ok(result.record.findings.length > 0);
+    assert.match(result.report, /本期没有符合条件的新条目/);
+    const verified = await verifyPublishedReport({ date: DATE, root });
+    assert.equal(verified.record.auditMode, 'deterministic-fallback');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('summarizeMedical keeps validated partial items after summary refusal or invalid repeats', async () => {
+  const root = await tempPipeline();
+  try {
+    let calls = 0;
+    const secondCandidate = { ...candidate, id: 'c2', key: 'https://example.com/c2', url: 'https://example.com/c2' };
+    const partial = await summarizeMedical({
+      date: DATE,
+      candidates: [candidate, secondCandidate],
+      root,
+      env: { DEEPSEEK_API_KEY: 'test-key' },
+      rawDir: path.join(root, 'raw', 'summary'),
+      dsh: async () => {
+        calls += 1;
+        return JSON.stringify({ items: [validItem] });
+      },
+    });
+    assert.equal(calls, 3);
+    assert.equal(partial.meta.status, 'partial');
+    assert.equal(partial.meta.reason, 'summary_validation_exhausted');
+    assert.deepEqual(partial.summary.items.map((item) => item.id), ['c1']);
+    assert.deepEqual(partial.meta.missing, ['c2']);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('auditAndFinalize fills initial summary omissions from the remaining original candidates before publishing', async () => {
+  const root = await tempPipeline();
+  try {
+    let refillCalls = 0;
+    let refillPrompt = '';
+    const secondCandidate = {
+      ...candidate,
+      id: 'c2',
+      key: 'https://example.com/c2',
+      url: 'https://example.com/c2',
+      title: 'Second solid-state battery study',
+      publishedAt: '2026-12-29T12:00:00.000Z',
+    };
+    const secondItem = {
+      id: 'c2',
+      title: '第二条固态电池研究进展',
+      summary: '第二项研究展示了一种固态电池材料，实验室测试显示循环稳定性改善，能量密度有所提高，仍需进一步验证。',
+      why: '它提供了评估该类材料路线的补充证据。',
+    };
+    const result = await auditAndFinalize({
+      date: DATE,
+      summary: { items: [validItem] },
+      candidates: [candidate, secondCandidate],
+      reserves: [],
+      root,
+      env: { DEEPSEEK_API_KEY: 'test-key' },
+      dsh: async (prompt, { label }) => {
+        if (label.includes('补位写作')) {
+          refillCalls += 1;
+          refillPrompt = prompt;
+          return JSON.stringify({ items: [secondItem] });
+        }
+        return fakeAudit(prompt);
+      },
+      rawDir: path.join(root, 'raw', 'medical', DATE, 'audit'),
+      logger: () => {},
+    });
+    assert.equal(refillCalls, 1);
+    assert.match(refillPrompt, /Second solid-state battery study/);
+    assert.deepEqual(result.record.itemIds, ['c1', 'c2']);
+    assert.equal(result.record.auditMode, 'model-full-report');
+    assert.equal(result.record.remediation.refilled, 1);
+    assert.ok(result.report.includes('第二条固态电池研究进展'));
+    const verified = await verifyPublishedReport({ date: DATE, root });
+    assert.deepEqual(verified.record.itemIds, ['c1', 'c2']);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

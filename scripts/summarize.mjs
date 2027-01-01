@@ -11,6 +11,11 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildSafeEnv, redactSecrets } from './lib/child-env.mjs';
+import {
+  loadLexiconForFilter,
+  sanitizeRawForGeneration,
+  sanitizeVulnsForGeneration,
+} from './lib/candidate-filter.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TIMEOUT_MS = Number.parseInt(process.env.DSH_TIMEOUT_MS || '', 10) || 13 * 60 * 1000;
@@ -477,6 +482,26 @@ async function main() {
     throw new Error('vulns.json 缺少 vulns 数组');
   }
 
+  // Prompt-time safety net: collect.mjs already filtered candidates before
+  // selection, but a manually prepared raw.json (or a stale collection run)
+  // must never hand a lexicon hit to the writing model.
+  const lexiconEntries = await loadLexiconForFilter(ROOT);
+  const cleanedMain = sanitizeRawForGeneration(raw, lexiconEntries);
+  const cleanedVulns = sanitizeVulnsForGeneration(vulns, lexiconEntries);
+  raw = cleanedMain.raw;
+  vulns = cleanedVulns.raw;
+  const mainFilter = cleanedMain.stats;
+  const vulnFilter = cleanedVulns.stats;
+  const filteredTotal =
+    mainFilter.filteredFrontier + mainFilter.filteredPapers + mainFilter.filteredGitHubItems +
+    mainFilter.filteredFrontierReserves + mainFilter.filteredPaperReserves +
+    vulnFilter.filteredVulns + vulnFilter.filteredReserves;
+  if (filteredTotal > 0 || mainFilter.promoted > 0 || vulnFilter.promoted > 0) {
+    console.log(
+      `[summarize] 词库预过滤：主清单淘汰 frontier ${mainFilter.filteredFrontier}、论文 ${mainFilter.filteredPapers}、GitHub 子项 ${mainFilter.filteredGitHubItems}，前沿/论文补位 ${mainFilter.promoted}；漏洞淘汰 ${vulnFilter.filteredVulns + vulnFilter.filteredReserves}、补位 ${vulnFilter.promoted}；净化后主清单目标 ${raw.meta.targetN} 条、漏洞 ${vulns.meta.targetN} 条`,
+    );
+  }
+
   const mainPrompt = buildMainPrompt({ date, raw, adapterSkill: adapterMarkdown, sepiaSkill });
   const vulnPrompt = buildVulnPrompt({ date, vulns, adapterSkill: adapterMarkdown, sepiaSkill });
 
@@ -490,6 +515,8 @@ async function main() {
 
   await fs.mkdir(rawDir, { recursive: true });
   await Promise.all([
+    fs.writeFile(path.join(rawDir, 'raw.json'), `${JSON.stringify(raw, null, 2)}\n`, 'utf8'),
+    fs.writeFile(path.join(rawDir, 'vulns.json'), `${JSON.stringify(vulns, null, 2)}\n`, 'utf8'),
     fs.writeFile(path.join(rawDir, 'prompt-main.md'), mainPrompt, 'utf8'),
     fs.writeFile(path.join(rawDir, 'prompt-vulns.md'), vulnPrompt, 'utf8'),
   ]);

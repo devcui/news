@@ -127,6 +127,14 @@ test('title normalization handles case, punctuation, apostrophes, full-width for
   assert.equal(normalizeTitle('A_B/C'), 'a b c');
   assert.equal(normalizeTitle('大模型：智能体，新进展！'), '大模型 智能体 新进展');
   assert.equal(normalizeTitle(null), '');
+  // Normalization is idempotent even when lowercasing produces combining
+  // marks that a second NFKC pass reorders.
+  const combiningTitle = 'İ\u0327AΑΟi\u00a0 remote code execution';
+  const normalizedCombining = 'i\u0327\u0307aαοi remote code execution';
+  assert.equal(normalizeTitle(combiningTitle), normalizedCombining);
+  assert.equal(normalizeTitle(normalizedCombining), normalizedCombining);
+  assert.equal(normalizeTitle(normalizeTitle(combiningTitle)), normalizeTitle(combiningTitle));
+  assert.equal(titleKey(combiningTitle), titleKey(normalizedCombining));
   assert.equal(titleKey('OpenAI Releases GPT-5!'), 'title:openai releases gpt 5');
   assert.equal(titleKey('openai   releases   gpt-5'), titleKey('OpenAI Releases GPT-5!'));
   assert.equal(titleKey('大模型智能体最新研究进展发布'), 'title:大模型智能体最新研究进展发布');

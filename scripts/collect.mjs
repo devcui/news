@@ -19,6 +19,11 @@ import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import { buildSafeEnv } from './lib/child-env.mjs';
 import {
+  filterCleanCandidates,
+  filterGithubBundle,
+  loadLexiconForFilter,
+} from './lib/candidate-filter.mjs';
+import {
   createDeduper,
   itemHashes,
   loadSeenState,
@@ -2741,11 +2746,27 @@ export async function runCollect(options = {}) {
   const githubResult = await collectGithub(ctx, trendingResult);
 
   const targetTotal = normalizedTargetTotal(limits.targetTotal);
-  const frontierInput = [...cclankResult.items, ...rssResult.items];
-  const githubTop20Input = githubResult.bundle ? [githubResult.bundle] : [];
+  let lexiconEntries = Array.isArray(options.lexiconEntries) ? options.lexiconEntries : null;
+  if (lexiconEntries === null) {
+    try {
+      lexiconEntries = await loadLexiconForFilter(root);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        logger.warn(`[collect] 词库预过滤不可用，跳过预过滤：${error?.message || error}`);
+      }
+      lexiconEntries = [];
+    }
+  }
+  const frontierFilter = filterCleanCandidates([...cclankResult.items, ...rssResult.items], lexiconEntries, 'frontier');
+  const paperFilter = filterCleanCandidates(paperResult.papers, lexiconEntries, 'paper');
+  const githubFilter = githubResult.bundle
+    ? filterGithubBundle(githubResult.bundle, lexiconEntries)
+    : { bundle: null, droppedItems: 0, dropped: false };
+  const frontierInput = frontierFilter.kept;
+  const githubTop20Input = githubFilter.bundle ? [githubFilter.bundle] : [];
   const selectionResult = selectWeightedReportCandidates({
     frontier: frontierInput,
-    papers: paperResult.papers,
+    papers: paperFilter.kept,
     githubTop20: githubTop20Input,
     resolvedWeights: ctx.selectionWeights,
     weightsSource: ctx.weightsSource,
@@ -2778,6 +2799,17 @@ export async function runCollect(options = {}) {
     frontier: ctx.aiFiltered.frontier,
     total: ctx.aiFiltered.rss + ctx.aiFiltered.cclank + ctx.aiFiltered.frontier,
   };
+  const lexiconPrefilter = {
+    frontier: frontierFilter.dropped,
+    papers: paperFilter.dropped,
+    githubItems: githubFilter.droppedItems,
+    droppedGithubBundle: githubFilter.dropped,
+  };
+  if (lexiconPrefilter.frontier + lexiconPrefilter.papers + lexiconPrefilter.githubItems > 0) {
+    logger.log(
+      `[collect] 词库预过滤：淘汰 frontier ${lexiconPrefilter.frontier}、论文 ${lexiconPrefilter.papers}、GitHub 子项 ${lexiconPrefilter.githubItems}${lexiconPrefilter.droppedGithubBundle ? '（整组删除）' : ''}`,
+    );
+  }
   const sources = [
     ...cclankResult.statuses,
     rssResult.status,
@@ -2805,6 +2837,7 @@ export async function runCollect(options = {}) {
         papers: reserves.papers.length,
       },
       aiFiltered,
+      lexiconPrefilter,
       shortfall,
       sources,
       dedupe: {

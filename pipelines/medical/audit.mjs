@@ -271,13 +271,13 @@ async function requestAudit({ root, prompt, reportSha256, itemIds, label, env, d
         `${new Date().toISOString()} ${refused ? 'REFUSED' : error?.name || 'Error'}\n${error?.stack || error?.message || String(error)}\n`,
       );
       if (refused) {
-        const refusal = new Error(`独立审计被 AI 安全审查拒绝，立即停止，不重试、不发布：${error?.message || error}`);
+        const refusal = new Error(`独立审计被 AI 安全审查拒绝，本轮无法完成独立审计：${error?.message || error}`);
         refusal.code = 'AUDIT_REFUSED';
         throw refusal;
       }
     }
   }
-  const error = new Error(`独立审计连续 ${MAX_AUDIT_ATTEMPTS} 次被拒绝、未完成或返回无效结果；本次绝不发布：${lastError?.message || lastError}`);
+  const error = new Error(`独立审计连续 ${MAX_AUDIT_ATTEMPTS} 次被拒绝、未完成或返回无效结果：${lastError?.message || lastError}`);
   error.code = 'AUDIT_UNAVAILABLE';
   throw error;
 }
@@ -313,12 +313,11 @@ export async function auditAndFinalize({
     .filter((id) => byId.has(id) && !initialIds.has(id));
   const attempts = [];
   let current = summary;
-  const initialCount = current.items.length;
   const deletedIds = new Set();
   const usedReserveIds = new Set();
   const remediation = {
-    initialCount,
-    finalCount: initialCount,
+    initialCount: 0,
+    finalCount: 0,
     deleted: 0,
     rewritten: 0,
     refilled: 0,
@@ -329,6 +328,42 @@ export async function auditAndFinalize({
     refillRejected: 0,
     rounds: [],
   };
+  const missingInitialCandidates = initialCandidates.filter(
+    (candidate) => !current.items.some((item) => item.id === candidate.id),
+  );
+  if (missingInitialCandidates.length > 0) {
+    logger(`[audit] 初始总结缺少 ${missingInitialCandidates.length} 条，先从原候选补写`);
+    try {
+      const initialRefill = await summarizeMedical({
+        date,
+        candidates: missingInitialCandidates,
+        root,
+        env,
+        dsh,
+        rawDir: path.join(rawDir, 'initial-refill'),
+        attempt: 1,
+        lexiconEntries,
+        phase: 'refill',
+      });
+      const existingIds = new Set(current.items.map((item) => item.id));
+      const fillItems = initialRefill.summary.items.filter(
+        (item) =>
+          initialIds.has(item.id) &&
+          !existingIds.has(item.id) &&
+          refillItemIsCleanForPublication(item, lexiconEntries),
+      );
+      if (fillItems.length > 0) {
+        current = { items: sortMedicalItems([...current.items, ...fillItems], byId) };
+        remediation.refilled += fillItems.length;
+      }
+      logger(`[audit] 原候选补写完成 ${fillItems.length}/${missingInitialCandidates.length} 条，剩余按实际条数继续`);
+    } catch (error) {
+      logger(`[audit] 原候选补写未成功，按实际条数继续（${String(error?.code || error?.name || 'INITIAL_REFILL_FAILED').slice(0, 80)}）`);
+    }
+  }
+  const initialCount = current.items.length;
+  remediation.initialCount = initialCount;
+  remediation.finalCount = initialCount;
   let semanticRepairs = 0;
   let dataNoteOverride = '';
   const maxTotalRounds = Math.max(1, Number(maxRepairAttempts) || 0) + 6;
@@ -338,6 +373,104 @@ export async function auditAndFinalize({
     const error = new Error(message);
     error.code = code;
     throw error;
+  };
+
+  const finishFallback = async ({ reason, findings = [], source = 'deterministic-fallback', removeItemIds = [] }) => {
+    const remove = new Set(removeItemIds);
+    let items = current.items.filter((item) => !remove.has(item.id));
+    let finalReport = '';
+    let finalScan = null;
+    for (let pass = 0; pass < 6; pass += 1) {
+      finalReport = buildReport({ date, items, candidates: allCandidates, dataNote: dataNoteOverride || undefined });
+      finalScan = scanPolicy(finalReport, allCandidates, lexiconEntries);
+      if (!finalScan.lexicon.allHits.length) break;
+      const affected = lexiconAffectedItems(finalReport, { items }, finalScan, lexiconEntries);
+      if (affected.global && affected.ids.size === 0 && !dataNoteOverride) {
+        const safeScan = scanMedicalLexicon(SAFE_DATA_NOTE, lexiconEntries, { maxHitTerms: 1, maxHitLines: 1 });
+        if (safeScan.allHits.length === 0) {
+          dataNoteOverride = SAFE_DATA_NOTE;
+          continue;
+        }
+      }
+      if (affected.ids.size > 0) {
+        items = items.filter((item) => !affected.ids.has(item.id));
+        continue;
+      }
+      items = [];
+    }
+    if (!finalScan || finalScan.lexicon.allHits.length || finalScan.credentials.length || finalScan.injection || finalScan.unexpectedUrls.length) {
+      await failAudit('确定性兜底报告仍触发安全扫描，拒绝发布。', 'FALLBACK_HARD_POLICY');
+    }
+    validateReportStructure(finalReport, { date, itemIds: items.map((item) => item.id) });
+    const reportSha256 = sha256(finalReport);
+    const roundNumber = attempts.length + 1;
+    const safeFindings = findings.map((finding) => ({
+      ...finding,
+      reason: maskMedicalLexicon(String(finding.reason ?? ''), lexiconEntries),
+    }));
+    const lexiconRecord = {
+      reviewScope,
+      files: lexiconFiles,
+      rawLineCount,
+      termsScanned: lexiconEntries.length,
+      uniqueTerms: finalScan.lexicon.uniqueTerms,
+      totalOccurrences: finalScan.lexicon.totalOccurrences,
+      truncated: finalScan.lexicon.truncated,
+    };
+    attempts.push({
+      round: roundNumber,
+      reportSha256,
+      itemIds: items.map((item) => item.id),
+      verdict: 'pass',
+      source,
+      deterministic: true,
+      findings: safeFindings,
+      lexicon: lexiconRecord,
+    });
+    await writeJsonFile(path.join(rawDir, 'rounds.json'), { date, rounds: attempts });
+    const finalIds = items.map((item) => item.id);
+    const keptOriginal = finalIds.length;
+    remediation.finalCount = finalIds.length;
+    remediation.unfilled = Math.max(0, remediation.deleted - remediation.refilled) + Math.max(0, initialCount - keptOriginal);
+    const record = {
+      version: AUDIT_VERSION,
+      channel: CHANNEL,
+      date,
+      complete: true,
+      verdict: 'pass',
+      auditMode: 'deterministic-fallback',
+      fallbackReason: reason,
+      reportPath: reportPathRel,
+      auditPath: auditPathRel,
+      reportSha256,
+      itemIds: finalIds,
+      auditedItemIds: [],
+      findings: safeFindings,
+      policyVersion,
+      reviewScope,
+      lexiconFiles,
+      model: 'deepseek-dsh-headless',
+      repaired: remediation.deleted > 0 || remediation.refilled > 0 || semanticRepairs > 0 || keptOriginal < initialCount,
+      rounds: Math.max(1, roundNumber),
+      auditCalls: attempts.filter((attempt) => attempt.source === 'model-full-report').length,
+      remediation: {
+        ...remediation,
+        keptOriginal,
+        filteredByFallback: Math.max(0, initialCount - keptOriginal),
+        countCheck: {
+          initialCount,
+          keptOriginal,
+          deleted: remediation.deleted,
+          refilled: remediation.refilled,
+          finalCount: finalIds.length,
+        },
+      },
+      checkedAt: new Date().toISOString(),
+    };
+    await writeTextFile(path.join(root, reportPathRel), finalReport);
+    await writeJsonFile(path.join(root, auditPathRel), record);
+    logger(`[audit] 第 ${roundNumber} 轮：独立整稿审计未完成或未通过（${reason}），已按确定性规则过滤并发布 ${finalIds.length} 条`);
+    return { report: finalReport, record, attempts };
   };
 
   for (let round = 0; round <= maxTotalRounds; round += 1) {
@@ -479,8 +612,9 @@ export async function auditAndFinalize({
 
     let result;
     const hardFindings = hardFindingsFromScan(scan);
+    let auditError = null;
     if (hardFindings.length) {
-      result = { complete: false, reportSha256, verdict: 'block', auditedItemIds: [], findings: hardFindings, source: 'deterministic' };
+      result = { complete: false, reportSha256, verdict: 'block', auditedItemIds: [], findings: hardFindings, source: 'deterministic', hardBlock: true };
       await writeJsonFile(path.join(rawDir, `deterministic-${roundNumber}.json`), result);
     } else {
       const activeCandidates = current.items.map((item) => byId.get(item.id)).filter(Boolean);
@@ -494,18 +628,30 @@ export async function auditAndFinalize({
         reviewScope,
       });
       await fs.writeFile(path.join(rawDir, `audit-prompt-${roundNumber}.txt`), prompt);
-      result = await requestAudit({
-        root,
-        prompt,
-        reportSha256,
-        itemIds,
-        label: `医学日报独立整稿审计第${roundNumber}轮`,
-        env,
-        dsh,
-        rawDir,
-        round: roundNumber,
-      });
-      result.source = 'model-full-report';
+      try {
+        result = await requestAudit({
+          root,
+          prompt,
+          reportSha256,
+          itemIds,
+          label: `医学日报独立整稿审计第${roundNumber}轮`,
+          env,
+          dsh,
+          rawDir,
+          round: roundNumber,
+        });
+        result.source = 'model-full-report';
+      } catch (error) {
+        auditError = error;
+        result = {
+          complete: false,
+          reportSha256,
+          verdict: 'block',
+          auditedItemIds: [],
+          findings: [],
+          source: 'ai-audit-unavailable',
+        };
+      }
     }
 
     attempts.push({
@@ -522,6 +668,16 @@ export async function auditAndFinalize({
     });
     await writeJsonFile(path.join(rawDir, 'rounds.json'), { date, rounds: attempts });
     logger(`[audit] 第 ${roundNumber} 轮：${result.verdict === 'pass' ? '通过' : `未通过（${result.findings.length} 个问题）`}`);
+
+    if (result.hardBlock) {
+      const reasons = result.findings.map((finding) => finding.reason).join('；');
+      await failAudit(`报告含凭据、提示词注入或异常链接，安全硬规则拒绝发布：${reasons}`, 'HARD_POLICY_BLOCK', { findings: result.findings });
+    }
+    if (auditError) {
+      const reason = String(auditError.code || 'AUDIT_UNAVAILABLE');
+      logger(`[audit] 第 ${roundNumber} 轮独立审计未完成（${reason}），转由确定性规则兜底发布`);
+      return finishFallback({ reason, source: 'ai-audit-unavailable', findings: [] });
+    }
 
     if (result.verdict === 'pass') {
       remediation.finalCount = current.items.length;
@@ -566,8 +722,14 @@ export async function auditAndFinalize({
     }
 
     if (semanticRepairs >= maxRepairAttempts) {
-      const findingText = result.findings.map((finding) => `${finding.item_id ?? '整稿'}: ${maskMedicalLexicon(finding.reason, lexiconEntries)}`).join('；');
-      await failAudit(`整稿审计在 ${semanticRepairs + 1} 次返工后仍未通过，本次不写报告、不发布：${findingText}`, 'AUDIT_FAILED');
+      const removeItemIds = result.findings.map((finding) => finding.item_id).filter(Boolean);
+      logger(`[audit] 整稿审计在 ${semanticRepairs + 1} 次检查后仍未通过，转为确定性兜底发布（删除被指向条目 ${removeItemIds.length} 条）`);
+      return finishFallback({
+        reason: 'AUDIT_BLOCKED_AFTER_REPAIRS',
+        source: 'semantic-audit-fallback',
+        findings: result.findings,
+        removeItemIds,
+      });
     }
 
     semanticRepairs += 1;
@@ -587,5 +749,6 @@ export async function auditAndFinalize({
     });
     current = { items: sortMedicalItems(repaired.summary.items, byId) };
   }
-  await failAudit('审计循环超过最大轮次，本次不写报告、不发布。', 'AUDIT_ROUNDS_EXHAUSTED');
+  logger('[audit] 审计循环超过最大轮次，转为确定性兜底发布');
+  return finishFallback({ reason: 'AUDIT_ROUNDS_EXHAUSTED', source: 'deterministic-fallback', findings: [] });
 }

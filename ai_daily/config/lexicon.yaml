@@ -1,0 +1,33 @@
+# Full 18 vocabulary files from skills/sensitive-lexicon/Vocabulary/
+lexicon_dir: skills/sensitive-lexicon/Vocabulary
+classify_speech_dir: skills/classify-speech
+
+# Immediate drop without LLM tokens (malicious/illegal domains)
+immediate_drop_files:
+  - 非法网址.txt
+
+# High-risk political / violent / illegal files (also re-checked post-summary)
+strict_files:
+  - 反动词库.txt
+  - 政治类型.txt
+  - 贪腐词库.txt
+  - 新思想启蒙.txt
+  - 暴恐词库.txt
+  - 涉枪涉爆.txt
+
+# Context-checked files: AC hit triggers classify-speech L2 disambiguation
+context_files:
+  - 色情词库.txt
+  - 色情类型.txt
+  - 广告类型.txt
+  - 民生词库.txt
+  - 补充词库.txt
+  - 其他词库.txt
+  - COVID-19词库.txt
+  - GFW补充词库.txt
+  - 网易前端过滤敏感词库.txt
+  - 零时-Tencent.txt
+  - 微信输入法内置词库26.11.7.txt
+
+max_jieba_boundary_term_len: 3
+max_items_per_judge_batch: 10

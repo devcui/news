@@ -1,0 +1,141 @@
+.markdown-body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.8;
+  color: #2b2b2b;
+  word-break: break-word;
+  padding: 0 4px;
+}
+
+.markdown-body p {
+  margin: 1.0em 0;
+  letter-spacing: 0.4px;
+}
+
+.markdown-body h1 {
+  font-size: 1.4em;
+  font-weight: 700;
+  color: #0f4c81;
+  margin: 1.4em 0 0.8em;
+  padding-bottom: 0.4em;
+  border-bottom: 2px solid #0f4c81;
+}
+
+.markdown-body h2 {
+  font-size: 1.2em;
+  font-weight: 700;
+  color: #0f4c81;
+  margin: 1.5em 0 0.7em;
+  padding-left: 10px;
+  border-left: 4px solid #0f4c81;
+}
+
+.markdown-body h3 {
+  font-size: 1.08em;
+  font-weight: 700;
+  color: #1a5f7a;
+  margin: 1.2em 0 0.5em;
+}
+
+.markdown-body strong {
+  font-weight: 700;
+  color: #0f4c81;
+}
+
+.markdown-body em {
+  font-style: italic;
+  color: #555555;
+}
+
+.markdown-body blockquote {
+  margin: 1.1em 0;
+  padding: 10px 14px;
+  color: #4a5568;
+  background-color: #f0f6fa;
+  border-left: 4px solid #0f4c81;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.markdown-body blockquote p {
+  margin: 0.3em 0;
+}
+
+.markdown-body ul, .markdown-body ol {
+  margin: 0.8em 0;
+  padding-left: 22px;
+}
+
+.markdown-body li {
+  margin: 0.45em 0;
+  line-height: 1.72;
+}
+
+.markdown-body hr {
+  border: none;
+  border-top: 1px solid #e1e4e8;
+  margin: 1.8em 0;
+}
+
+.markdown-body code {
+  font-family: Menlo, Monaco, Consolas, "Courier New", monospace;
+  font-size: 0.88em;
+  background-color: #f3f6f9;
+  color: #c7254e;
+  padding: 2px 5px;
+  border-radius: 3px;
+}
+
+.markdown-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.1em 0;
+  font-size: 0.9em;
+}
+
+.markdown-body th {
+  background-color: #f0f6fa;
+  color: #0f4c81;
+  font-weight: 700;
+  padding: 8px 10px;
+  border: 1px solid #d0d7de;
+  text-align: left;
+}
+
+.markdown-body td {
+  padding: 8px 10px;
+  border: 1px solid #d0d7de;
+}
+
+.footnote-ref {
+  color: #0f4c81;
+  font-size: 0.78em;
+  vertical-align: super;
+  text-decoration: none;
+  font-weight: 600;
+  padding: 0 2px;
+}
+
+.footnotes-container {
+  margin-top: 2.0em;
+  padding-top: 1.0em;
+  border-top: 1px dashed #d0d7de;
+  font-size: 0.82em;
+  color: #666666;
+}
+
+.footnotes-title {
+  font-size: 1.05em;
+  font-weight: 700;
+  color: #0f4c81;
+  margin-bottom: 0.6em;
+}
+
+.footnote-item {
+  margin: 0.35em 0;
+  word-break: break-all;
+}
+
+.footnote-url {
+  color: #576b95;
+}

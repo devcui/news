@@ -2,35 +2,33 @@ name: Medical Daily Brief
 
 on:
   schedule:
-    # 23:00 UTC = 07:00 Asia/Shanghai on the next calendar day.
+    # 23:00 UTC = 07:00 Asia/Shanghai
     - cron: '0 23 * * *'
   workflow_dispatch:
     inputs:
       date:
-        description: 'Report date in YYYY-MM-DD (Asia/Shanghai); empty means today'
+        description: 'Report date YYYY-MM-DD (Asia/Shanghai); empty means today'
         required: false
         default: ''
         type: string
+      force_regenerate:
+        description: 'Regenerate report and overwrite existing draft even if date already exists'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: medical-daily
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Collect, summarize, audit and verify the medical report
+  run:
+    name: Collect, dedupe, moderate, summarize, publish & save WeChat draft
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-    permissions:
-      contents: read
-    outputs:
-      report_date: ${{ steps.report_date.outputs.report_date }}
-      report_file: ${{ steps.report_date.outputs.report_file }}
-      audit_file: ${{ steps.report_date.outputs.audit_file }}
-      created: ${{ steps.build.outputs.created }}
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -40,191 +38,85 @@ jobs:
           persist-credentials: false
 
       - name: Compute report date (Asia/Shanghai)
-        id: report_date
+        id: meta
         env:
-          DISPATCH_DATE: ${{ github.event.inputs.date }}
+          INPUT_DATE: ${{ inputs.date }}
         run: |
           set -euo pipefail
-          if [ -n "$DISPATCH_DATE" ]; then
-            REPORT_DATE="$DISPATCH_DATE"
+          if [ -n "$INPUT_DATE" ]; then
+            REPORT_DATE="$INPUT_DATE"
           else
             REPORT_DATE="$(TZ=Asia/Shanghai date +%F)"
           fi
           if ! [[ "$REPORT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-            echo "::error::Invalid report date: expected YYYY-MM-DD."
+            echo "::error::Invalid date format: $REPORT_DATE"
             exit 1
           fi
-          if [ "$(date -u -d "${REPORT_DATE}T00:00:00Z" +%F 2>/dev/null || true)" != "$REPORT_DATE" ]; then
-            echo "::error::Invalid report date: not a real calendar date."
-            exit 1
-          fi
-          REPORT_MONTH="${REPORT_DATE%-*}"
-          REPORT_FILE="reports/medical/${REPORT_MONTH}/${REPORT_DATE//-/_}.md"
-          AUDIT_FILE="audits/medical/${REPORT_MONTH}/${REPORT_DATE//-/_}.json"
-          {
-            echo "REPORT_DATE=${REPORT_DATE}"
-            echo "REPORT_FILE=${REPORT_FILE}"
-            echo "AUDIT_FILE=${AUDIT_FILE}"
-          } >> "$GITHUB_ENV"
-          {
-            echo "report_date=${REPORT_DATE}"
-            echo "report_file=${REPORT_FILE}"
-            echo "audit_file=${AUDIT_FILE}"
-          } >> "$GITHUB_OUTPUT"
-          echo "Medical report date: ${REPORT_DATE}; file: ${REPORT_FILE}"
+          echo "report_date=$REPORT_DATE" >> "$GITHUB_OUTPUT"
+          echo "REPORT_DATE=$REPORT_DATE" >> "$GITHUB_ENV"
 
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: package-lock.json
+          enable-cache: true
+          cache-dependency-glob: "medical_daily/uv.lock"
 
-      - name: Install Node dependencies
-        run: npm ci
-        timeout-minutes: 10
+      - name: Cache FastEmbed ONNX model
+        uses: actions/cache@v4
+        with:
+          path: .fastembed_cache
+          key: fastembed-multilingual-minilm-v1
 
-      - name: Run medical pipeline tests
-        run: node --test pipelines/medical/tests/*.test.mjs
-        timeout-minutes: 10
+      - name: Sync medical_daily dependencies
+        run: uv sync --project medical_daily --frozen --python 3.12
 
-      - name: Generate and independently audit report
-        id: build
+      - name: Run medical_daily tests
+        run: uv run --project medical_daily pytest medical_daily/tests -v
+
+      - name: Run medical daily pipeline
+        id: pipeline
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
-          DSH_TIMEOUT_MS: '600000'
+          FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed_cache
+          FORCE_FLAG: ${{ (inputs.force_regenerate == true || inputs.force_regenerate == 'true') && '--force' || '' }}
         run: |
           set -euo pipefail
-          if [ -f "$REPORT_FILE" ]; then
-            if [ ! -f "$AUDIT_FILE" ]; then
-              echo "::error::Report exists without its audit record: ${REPORT_FILE}"
-              exit 1
-            fi
-            node pipelines/medical/run.mjs --date "$REPORT_DATE" --verify-only
-            echo "created=false" >> "$GITHUB_OUTPUT"
-            echo "Report already exists and passed audit; skipping new generation. The draft job will decide whether any batch remains."
-          else
-            node pipelines/medical/run.mjs --date "$REPORT_DATE"
-            echo "created=true" >> "$GITHUB_OUTPUT"
-          fi
-        timeout-minutes: 150
+          uv run --project medical_daily medical-daily run --date "$REPORT_DATE" $FORCE_FLAG
 
-      - name: Upload audited publish bundle
-        if: steps.build.outputs.created == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: medical-publish-bundle
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-          path: |
-            ${{ steps.report_date.outputs.report_file }}
-            ${{ steps.report_date.outputs.audit_file }}
-            state/medical/seen.json
-
-  publish:
-    name: Publish medical report and audit record
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: build
-    if: ${{ needs.build.result == 'success' && needs.build.outputs.created == 'true' }}
-    permissions:
-      contents: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install Node dependencies
-        run: npm ci
-        timeout-minutes: 10
-
-      - name: Download publish bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: medical-publish-bundle
-          path: .
-
-      - name: Commit and push report, audit and dedupe state
-        timeout-minutes: 10
+      - name: Commit report, README index, and history (single atomic commit)
+        if: steps.pipeline.outputs.published_items != '0' && steps.pipeline.outputs.report_exists != 'true'
         env:
-          REPORT_DATE: ${{ needs.build.outputs.report_date }}
-          REPORT_FILE: ${{ needs.build.outputs.report_file }}
-          AUDIT_FILE: ${{ needs.build.outputs.audit_file }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          for required_path in "$REPORT_FILE" "$AUDIT_FILE" state/medical/seen.json; do
-            if [ ! -e "$required_path" ]; then
-              echo "::error::Expected file was not produced: ${required_path}"
-              exit 1
-            fi
-          done
-          node pipelines/medical/run.mjs --date "$REPORT_DATE" --verify-only
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- "$REPORT_FILE" "$AUDIT_FILE" state/medical/seen.json
+          git add -A -- reports/medical/ state/medical/history.jsonl README.md
           if git diff --cached --quiet; then
-            echo "No medical report changes to commit."
+            echo "No changes to commit."
             exit 0
           fi
           git commit -m "chore: publish medical daily report ${REPORT_DATE}"
-          remote_clean="https://github.com/${GITHUB_REPOSITORY}.git"
-          trap 'git remote set-url origin "$remote_clean" 2>/dev/null || true' EXIT
+          clean_remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          trap 'git remote set-url origin "$clean_remote" 2>/dev/null || true' EXIT
           git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3; do
-            echo "Publish attempt ${attempt}/3"
             if git pull --rebase origin main && git push origin HEAD:main; then
-              echo "Published ${REPORT_FILE} and ${AUDIT_FILE}."
               exit 0
             fi
             git rebase --abort 2>/dev/null || true
             if [ "$attempt" -lt 3 ]; then sleep 5; fi
           done
-          echo "::error::Failed to publish medical report after 3 attempts."
+          echo "::error::Failed to push medical daily report after 3 attempts."
           exit 1
 
-  wechat:
-    name: Save audited medical report to WeChat drafts
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: [build, publish]
-    if: ${{ always() && needs.build.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
-    permissions:
-      contents: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install Node dependencies
-        timeout-minutes: 10
-        run: npm ci
-
-      - name: Save medical report to WeChat draft box
-        timeout-minutes: 10
+      - name: Save report to WeChat draft box
+        if: steps.pipeline.outputs.published_items != '0' || github.event_name == 'workflow_dispatch'
         env:
-          REPORT_DATE: ${{ needs.build.outputs.report_date }}
           WECHAT_APP_ID: ${{ secrets.APPID }}
           WECHAT_APP_SECRET: ${{ secrets.APPSECRET }}
           WECHAT_PROXY_URL: https://aged-resonance-9dd8.devcui.workers.dev
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node pipelines/medical/wechat.mjs --draft-only --date "$REPORT_DATE"
+          OVERWRITE_FLAG: ${{ github.event_name == 'workflow_dispatch' && '--overwrite-draft' || '' }}
+        run: |
+          set -euo pipefail
+          uv run --project medical_daily medical-daily wechat --date "$REPORT_DATE" $OVERWRITE_FLAG

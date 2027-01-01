@@ -2,34 +2,33 @@ name: Daily AI News
 
 on:
   schedule:
-    # 22:00 UTC = 06:00 Asia/Shanghai on the next calendar day.
+    # 22:00 UTC = 06:00 Asia/Shanghai
     - cron: '0 22 * * *'
   workflow_dispatch:
     inputs:
       date:
-        description: 'Report date in YYYY-MM-DD (Asia/Shanghai); empty means today or the configured override'
+        description: 'Report date YYYY-MM-DD (Asia/Shanghai); empty means today'
         required: false
         default: ''
         type: string
+      force_regenerate:
+        description: 'Regenerate report and overwrite existing draft even if date already exists'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ai-daily-news
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Generate, validate and audit the daily report
+  run:
+    name: Collect, dedupe, moderate, summarize, publish & save WeChat draft
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-    permissions:
-      contents: read
-    outputs:
-      report_date: ${{ steps.report_date.outputs.report_date }}
-      report_file: ${{ steps.report_date.outputs.report_file }}
-      exists: ${{ steps.existing.outputs.exists }}
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -39,316 +38,87 @@ jobs:
           persist-credentials: false
 
       - name: Compute report date (Asia/Shanghai)
-        id: report_date
+        id: meta
         env:
-          DISPATCH_DATE: ${{ github.event.inputs.date }}
-          VARS_REPORT_DATE: ${{ vars.REPORT_DATE }}
-          VARS_TARGET_DATE: ${{ vars.TARGET_DATE }}
+          INPUT_DATE: ${{ inputs.date }}
         run: |
           set -euo pipefail
-          # Precedence: workflow_dispatch date > REPORT_DATE > vars.REPORT_DATE >
-          # TARGET_DATE > vars.TARGET_DATE > today's date in Asia/Shanghai.
-          REQUESTED_DATE="${DISPATCH_DATE:-${REPORT_DATE:-${VARS_REPORT_DATE:-${TARGET_DATE:-${VARS_TARGET_DATE:-}}}}}"
-          if [ -z "$REQUESTED_DATE" ]; then
-            REPORT_DATE="$(TZ=Asia/Shanghai date +%F)"
-            DATE_SOURCE="Asia/Shanghai clock"
+          if [ -n "$INPUT_DATE" ]; then
+            REPORT_DATE="$INPUT_DATE"
           else
-            REPORT_DATE="$REQUESTED_DATE"
-            DATE_SOURCE="override"
+            REPORT_DATE="$(TZ=Asia/Shanghai date +%F)"
           fi
           if ! [[ "$REPORT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-            echo "::error::Invalid report date override: expected YYYY-MM-DD."
+            echo "::error::Invalid date format: $REPORT_DATE"
             exit 1
           fi
-          if [ "$(date -u -d "${REPORT_DATE}T00:00:00Z" +%F 2>/dev/null || true)" != "$REPORT_DATE" ]; then
-            echo "::error::Invalid report date override: not a real calendar date."
-            exit 1
-          fi
-          REPORT_MONTH="${REPORT_DATE%-*}"
-          REPORT_DIR="reports/${REPORT_MONTH}"
-          REPORT_FILE="${REPORT_DIR}/${REPORT_DATE//-/_}.md"
-          {
-            echo "REPORT_DATE=${REPORT_DATE}"
-            echo "REPORT_MONTH=${REPORT_MONTH}"
-            echo "REPORT_DIR=${REPORT_DIR}"
-            echo "REPORT_FILE=${REPORT_FILE}"
-          } >> "$GITHUB_ENV"
-          {
-            echo "report_date=${REPORT_DATE}"
-            echo "report_month=${REPORT_MONTH}"
-            echo "report_file=${REPORT_FILE}"
-          } >> "$GITHUB_OUTPUT"
-          echo "Report date: ${REPORT_DATE} (${DATE_SOURCE}); report file: ${REPORT_FILE}"
+          echo "report_date=$REPORT_DATE" >> "$GITHUB_OUTPUT"
+          echo "REPORT_DATE=$REPORT_DATE" >> "$GITHUB_ENV"
 
-      - name: Check whether today's report already exists
-        id: existing
-        env:
-          REPORT_FILE: ${{ steps.report_date.outputs.report_file }}
-        run: |
-          set -euo pipefail
-          if [ -f "$REPORT_FILE" ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Report ${REPORT_FILE} already exists; skipping collection, generation, validation, audit and commit."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up Node.js 24
-        if: steps.existing.outputs.exists != 'true'
-        uses: actions/setup-node@v4
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: package-lock.json
+          enable-cache: true
+          cache-dependency-glob: "ai_daily/uv.lock"
 
-      - name: Set up Python 3.12
-        if: steps.existing.outputs.exists != 'true'
-        uses: actions/setup-python@v5
+      - name: Cache FastEmbed ONNX model
+        uses: actions/cache@v4
         with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: .dsh/skills/news-aggregator-skill/requirements.txt
+          path: .fastembed_cache
+          key: fastembed-multilingual-minilm-v1
 
-      - name: Install Node dependencies
-        if: steps.existing.outputs.exists != 'true'
-        run: npm ci
-        timeout-minutes: 10
+      - name: Sync ai_daily dependencies
+        run: uv sync --project ai_daily --frozen --python 3.12
 
-      # No STRICT_SKILL_SYNC: normal mode warns on sync failures and keeps committed pins.
-      # Upstream repositories are public, so this sync needs no token.
-      - name: Sync latest third-party skills
-        if: steps.existing.outputs.exists != 'true'
-        run: node scripts/update-skills.mjs
-        timeout-minutes: 15
+      - name: Run ai_daily tests
+        run: uv run --project ai_daily pytest ai_daily/tests -v
 
-      - name: Run tests
-        if: steps.existing.outputs.exists != 'true'
-        run: npm test
-        timeout-minutes: 10
-
-      # cclank requirements.txt only contains requests and beautifulsoup4; Playwright is not installed.
-      - name: Install Python dependencies
-        if: steps.existing.outputs.exists != 'true'
-        run: python -m pip install -r .dsh/skills/news-aggregator-skill/requirements.txt
-        timeout-minutes: 5
-
-      - name: Collect candidates
-        if: steps.existing.outputs.exists != 'true'
-        run: npm run collect
-        timeout-minutes: 20
+      - name: Run AI daily pipeline
+        id: pipeline
         env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Collect vulnerability intelligence
-        if: steps.existing.outputs.exists != 'true'
-        run: npm run collect:vulns
-        timeout-minutes: 10
-        env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
+          DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-          NEWS_VULN_STATE_FILE: state/vuln-seen.json
+          FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed_cache
+          FORCE_FLAG: ${{ (inputs.force_regenerate == true || inputs.force_regenerate == 'true') && '--force' || '' }}
+        run: |
+          set -euo pipefail
+          uv run --project ai_daily ai-daily run --date "$REPORT_DATE" $FORCE_FLAG
 
-      - name: Summarize with DSH
-        if: steps.existing.outputs.exists != 'true'
-        run: npm run summarize
-        timeout-minutes: 30
+      - name: Commit report, README index, and history (single atomic commit)
+        if: steps.pipeline.outputs.published_items != '0' && steps.pipeline.outputs.report_exists != 'true'
         env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
-          DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
-          # summarize.mjs makes two sequential DSH calls (main list, then vulnerabilities).
-          # 14 minutes per call leaves headroom inside the 30 minute step timeout.
-          DSH_TIMEOUT_MS: '840000'
-
-      # Fail closed: a blocked verdict, malformed JSON, hidden credential or API error stops here.
-      # Audit also catches structural validation errors and repairs them before the final gate.
-      # The audit prompt/model output stay in raw/ (diagnostic upload excludes them).
-      - name: Audit report content
-        if: steps.existing.outputs.exists != 'true'
-        run: npm run audit
-        # Initial audit + up to 2 repair attempts, each may make two DSH calls.
-        timeout-minutes: 60
-        env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
-          DEEPSEEK_API_KEY: ${{ secrets.DSH_TOKEN }}
-          AUDIT_TIMEOUT_MS: '600000'
-
-      - name: Validate report
-        if: steps.existing.outputs.exists != 'true'
-        run: npm run validate
-        timeout-minutes: 5
-        env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
-
-      - name: Update README report index
-        if: steps.existing.outputs.exists != 'true'
-        run: node scripts/update-readme-index.mjs
-        timeout-minutes: 5
-        env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
-          REPORT_FILE: ${{ steps.report_date.outputs.report_file }}
-
-      - name: Update dedupe state
-        if: steps.existing.outputs.exists != 'true'
-        run: npm run commit-state
-        timeout-minutes: 5
-        env:
-          REPORT_DATE: ${{ steps.report_date.outputs.report_date }}
-          NEWS_VULN_STATE_FILE: state/vuln-seen.json
-
-      # Only files destined for the repository are handed to the publishing job.
-      # The publishing job never runs repository code or third-party skills.
-      - name: Upload publish bundle
-        if: steps.existing.outputs.exists != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: publish-bundle
-          if-no-files-found: error
-          include-hidden-files: true
-          overwrite: true
-          retention-days: 7
-          path: |
-            ${{ steps.report_date.outputs.report_file }}
-            README.md
-            state/seen.json
-            state/vuln-seen.json
-            skills.lock.json
-            .dsh/skills
-
-      # Deliberately no prompts, model output, stderr logs or audit quotes here.
-      - name: Upload failure diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-debug-${{ github.run_id }}
-          if-no-files-found: ignore
-          overwrite: true
-          retention-days: 7
-          path: |
-            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/raw.json
-            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/vulns.json
-            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/vulns.md
-            raw/${{ steps.report_date.outputs.report_date || 'unresolved-date' }}/audit.json
-            state/seen.json
-            state/vuln-seen.json
-            skills.lock.json
-
-  publish:
-    name: Publish report atomically
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: build
-    if: ${{ needs.build.result == 'success' && needs.build.outputs.exists != 'true' }}
-    permissions:
-      contents: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Download publish bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: publish-bundle
-          path: .
-
-      - name: Commit and push report, README, state, lockfile, and synced skills
-        timeout-minutes: 10
-        env:
-          REPORT_DATE: ${{ needs.build.outputs.report_date }}
-          REPORT_FILE: ${{ needs.build.outputs.report_file }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          for required_path in \
-            "$REPORT_FILE" \
-            README.md \
-            state/seen.json \
-            state/vuln-seen.json \
-            skills.lock.json \
-            .dsh/skills/news-aggregator-skill \
-            .dsh/skills/dailypaper-skills \
-            .dsh/skills/classify-speech \
-            .dsh/skills/sensitive-lexicon; do
-            if [ ! -e "$required_path" ]; then
-              echo "::error::Expected published file was not produced by the build job: ${required_path}"
-              exit 1
-            fi
-          done
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add -A -- "$REPORT_FILE" README.md state skills.lock.json .dsh/skills
+          git add -A -- reports/ state/ai/history.jsonl README.md
           if git diff --cached --quiet; then
-            echo "No report, README index, state, lockfile, or synced skill changes to commit; nothing to push."
+            echo "No changes to commit."
             exit 0
           fi
-
           git commit -m "chore: publish AI daily report ${REPORT_DATE}"
-
-          # Use the write token only in this final push step, and restore the
-          # token-free remote URL as soon as the step exits (success or failure).
-          remote_clean="https://github.com/${GITHUB_REPOSITORY}.git"
-          trap 'git remote set-url origin "$remote_clean" 2>/dev/null || true' EXIT
+          clean_remote="https://github.com/${GITHUB_REPOSITORY}.git"
+          trap 'git remote set-url origin "$clean_remote" 2>/dev/null || true' EXIT
           git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-
           for attempt in 1 2 3; do
-            echo "Publish attempt ${attempt}/3"
             if git pull --rebase origin main && git push origin HEAD:main; then
-              echo "Published ${REPORT_FILE}, README index, state files, lockfile, and synced skills to main."
               exit 0
             fi
             git rebase --abort 2>/dev/null || true
-            if [ "$attempt" -lt 3 ]; then
-              sleep 5
-            fi
+            if [ "$attempt" -lt 3 ]; then sleep 5; fi
           done
-
-          echo "::error::Failed to publish report and state to main after 3 attempts."
+          echo "::error::Failed to push AI daily report after 3 attempts."
           exit 1
 
-  wechat:
-    name: Save audited report to WeChat drafts
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: [build, publish]
-    if: ${{ needs.build.result == 'success' && needs.publish.result == 'success' && needs.build.outputs.exists != 'true' }}
-    permissions:
-      contents: read
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install Node dependencies
-        timeout-minutes: 10
-        run: npm ci
-
-      - name: Download audited publish bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: publish-bundle
-          path: .
-
-      - name: Save audited report to WeChat draft box
-        timeout-minutes: 10
+      - name: Save report to WeChat draft box
+        if: steps.pipeline.outputs.published_items != '0' || github.event_name == 'workflow_dispatch'
         env:
-          REPORT_DATE: ${{ needs.build.outputs.report_date }}
-          REPORT_FILE: ${{ needs.build.outputs.report_file }}
           WECHAT_APP_ID: ${{ secrets.APPID }}
           WECHAT_APP_SECRET: ${{ secrets.APPSECRET }}
           WECHAT_PROXY_URL: https://aged-resonance-9dd8.devcui.workers.dev
-        run: node scripts/wechat-publish.mjs --draft-only --report "$REPORT_FILE"
+          OVERWRITE_FLAG: ${{ github.event_name == 'workflow_dispatch' && '--overwrite-draft' || '' }}
+        run: |
+          set -euo pipefail
+          uv run --project ai_daily ai-daily wechat --date "$REPORT_DATE" $OVERWRITE_FLAG

@@ -1,0 +1,20 @@
+# Medical-safe lexicon scope:
+# Deliberately excludes porn/violence/guns/COVID/ads/general buckets that
+# cause widespread false positives on legitimate clinical, anatomical,
+# oncology, reproductive, trauma, and pharmacology terminology.
+lexicon_dir: skills/sensitive-lexicon/Vocabulary
+classify_speech_dir: skills/classify-speech
+
+immediate_drop_files:
+  - 非法网址.txt
+
+strict_files:
+  - 反动词库.txt
+  - 政治类型.txt
+  - 贪腐词库.txt
+  - 新思想启蒙.txt
+
+context_files: []
+
+max_jieba_boundary_term_len: 3
+max_items_per_judge_batch: 10

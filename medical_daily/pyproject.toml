@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "medical-daily"
+version = "2.0.0"
+description = "Standalone pure-Python daily medical research and medtech briefing pipeline"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx[http2]>=0.27",
+    "curl-cffi>=0.7",
+    "tenacity>=9.0",
+    "feedparser>=6.0",
+    "trafilatura>=1.12",
+    "rapidfuzz>=3.9",
+    "datasketch>=1.6",
+    "fastembed>=0.4",
+    "numpy>=1.26",
+    "ahocorasick-rs>=0.22",
+    "jieba>=0.42",
+    "openai>=1.50",
+    "pydantic>=2.9",
+    "pyyaml>=6.0",
+    "jinja2>=3.1",
+    "markdown-it-py>=3.0",
+    "css-inline>=0.14",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "respx>=0.21",
+]
+
+[project.scripts]
+medical-daily = "medical_daily.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/medical_daily"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src"]

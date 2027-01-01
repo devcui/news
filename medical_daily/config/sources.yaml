@@ -1,0 +1,106 @@
+timezone: Asia/Shanghai
+
+limits:
+  target_total: 50
+  target_papers: 40
+  target_news: 10
+  reserve_total: 20
+  paper_lookback_days: 14
+  news_lookback_days: 7
+  dedupe_window_days: 30
+  request_timeout_s: 15.0
+  readability_timeout_s: 10.0
+  readability_concurrency: 6
+  readability_min_chars: 350
+  readability_max_chars: 3000
+
+dedupe:
+  minhash_threshold: 0.72
+  minhash_num_perm: 64
+  rapidfuzz_threshold: 88.0
+  rapidfuzz_min_title_len: 12
+  semantic_cross_day_threshold: 0.85
+  semantic_same_day_threshold: 0.83
+  embedding_model: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+
+apis:
+  europe_pmc:
+    enabled: true
+    url: https://www.ebi.ac.uk/europepmc/webservices/rest/search
+    page_size: 200
+    max_pages: 4
+  pubmed:
+    enabled: true
+    base_url: https://eutils.ncbi.nlm.nih.gov/entrez/eutils
+    max_ids: 200
+    fetch_batch: 100
+  openalex:
+    enabled: true
+    url: https://api.openalex.org/works
+    per_page: 200
+
+news_sources:
+  - id: sciencedaily-health
+    name: ScienceDaily Health & Medicine
+    url: https://www.sciencedaily.com/rss/health_medicine.xml
+    priority: 6
+  - id: medicalxpress
+    name: Medical Xpress
+    url: https://medicalxpress.com/rss-feed/
+    priority: 7
+  - id: medtechdive
+    name: MedTech Dive
+    url: https://www.medtechdive.com/feeds/news/
+    priority: 9
+  - id: stat
+    name: STAT
+    url: https://www.statnews.com/feed/
+    priority: 8
+  - id: mit-tr-biotech
+    name: MIT Technology Review Biotechnology
+    url: https://www.technologyreview.com/topic/biotechnology/feed/
+    priority: 9
+  - id: nature-biotechnology-news
+    name: Nature Biotechnology
+    url: https://www.nature.com/nbt.rss
+    priority: 10
+
+# 37 whitelisted top medical & biomedical journals
+journals:
+  - {id: nejm, name: "New England Journal of Medicine", short_name: "NEJM", issn: "0028-4793", eissn: "1533-4406", pubmed_ta: "N Engl J Med", tier: 1}
+  - {id: lancet, name: "The Lancet", short_name: "Lancet", issn: "0140-6736", eissn: "1474-547X", pubmed_ta: "Lancet", tier: 1}
+  - {id: jama, name: "JAMA", short_name: "JAMA", issn: "0098-7484", eissn: "1538-3598", pubmed_ta: "JAMA", tier: 1}
+  - {id: bmj, name: "BMJ", short_name: "BMJ", issn: "0959-8138", eissn: "1756-1833", pubmed_ta: "BMJ", tier: 1}
+  - {id: nature-medicine, name: "Nature Medicine", short_name: "Nat Med", issn: "1078-8956", eissn: "1546-170X", pubmed_ta: "Nat Med", tier: 1}
+  - {id: nature-genetics, name: "Nature Genetics", short_name: "Nat Genet", issn: "1061-4036", eissn: "1546-1718", pubmed_ta: "Nat Genet", tier: 1}
+  - {id: science-translational-medicine, name: "Science Translational Medicine", short_name: "Sci Transl Med", issn: "1946-6234", eissn: "1946-6242", pubmed_ta: "Sci Transl Med", tier: 1}
+  - {id: cell, name: "Cell", short_name: "Cell", issn: "0092-8674", eissn: "1097-4172", pubmed_ta: "Cell", tier: 1}
+  - {id: cancer-cell, name: "Cancer Cell", short_name: "Cancer Cell", issn: "1535-6108", eissn: "1878-3686", pubmed_ta: "Cancer Cell", tier: 1}
+  - {id: immunity, name: "Immunity", short_name: "Immunity", issn: "1074-7613", eissn: "1097-4180", pubmed_ta: "Immunity", tier: 1}
+  - {id: annals-internal-medicine, name: "Annals of Internal Medicine", short_name: "Ann Intern Med", issn: "0003-4819", eissn: "1539-3704", pubmed_ta: "Ann Intern Med", tier: 1}
+  - {id: plos-medicine, name: "PLOS Medicine", short_name: "PLoS Med", issn: "1549-1277", eissn: "1549-1676", pubmed_ta: "PLoS Med", tier: 2}
+  - {id: bmc-medicine, name: "BMC Medicine", short_name: "BMC Med", issn: "", eissn: "1741-7015", pubmed_ta: "BMC Med", tier: 2}
+  - {id: gut, name: "Gut", short_name: "Gut", issn: "0017-5749", eissn: "1468-3288", pubmed_ta: "Gut", tier: 2}
+  - {id: thorax, name: "Thorax", short_name: "Thorax", issn: "0040-6376", eissn: "1468-3296", pubmed_ta: "Thorax", tier: 2}
+  - {id: annals-rheumatic-diseases, name: "Annals of the Rheumatic Diseases", short_name: "Ann Rheum Dis", issn: "0003-4967", eissn: "1468-2060", pubmed_ta: "Ann Rheum Dis", tier: 2}
+  - {id: lancet-oncology, name: "The Lancet Oncology", short_name: "Lancet Oncol", issn: "1470-2045", eissn: "1474-5488", pubmed_ta: "Lancet Oncol", tier: 1}
+  - {id: lancet-infectious-diseases, name: "The Lancet Infectious Diseases", short_name: "Lancet Infect Dis", issn: "1473-3099", eissn: "1474-4457", pubmed_ta: "Lancet Infect Dis", tier: 1}
+  - {id: lancet-neurology, name: "The Lancet Neurology", short_name: "Lancet Neurol", issn: "1474-4422", eissn: "1474-4465", pubmed_ta: "Lancet Neurol", tier: 1}
+  - {id: lancet-psychiatry, name: "The Lancet Psychiatry", short_name: "Lancet Psychiatry", issn: "2215-0366", eissn: "2215-0374", pubmed_ta: "Lancet Psychiatry", tier: 1}
+  - {id: jama-internal-medicine, name: "JAMA Internal Medicine", short_name: "JAMA Intern Med", issn: "2168-6106", eissn: "2168-6114", pubmed_ta: "JAMA Intern Med", tier: 2}
+  - {id: jama-oncology, name: "JAMA Oncology", short_name: "JAMA Oncol", issn: "2374-2437", eissn: "2374-2445", pubmed_ta: "JAMA Oncol", tier: 2}
+  - {id: jama-cardiology, name: "JAMA Cardiology", short_name: "JAMA Cardiol", issn: "2380-6583", eissn: "2380-6591", pubmed_ta: "JAMA Cardiol", tier: 2}
+  - {id: jama-neurology, name: "JAMA Neurology", short_name: "JAMA Neurol", issn: "2168-6149", eissn: "2168-6157", pubmed_ta: "JAMA Neurol", tier: 2}
+  - {id: jama-psychiatry, name: "JAMA Psychiatry", short_name: "JAMA Psychiatry", issn: "2168-622X", eissn: "2168-6238", pubmed_ta: "JAMA Psychiatry", tier: 2}
+  - {id: science, name: "Science", short_name: "Science", issn: "0036-8075", eissn: "1095-9203", pubmed_ta: "Science", tier: 1}
+  - {id: nature, name: "Nature", short_name: "Nature", issn: "0028-0836", eissn: "1476-4687", pubmed_ta: "Nature", tier: 1}
+  - {id: nature-biotechnology, name: "Nature Biotechnology", short_name: "Nat Biotechnol", issn: "1087-0156", eissn: "1546-1696", pubmed_ta: "Nat Biotechnol", tier: 1}
+  - {id: nature-reviews-drug-discovery, name: "Nature Reviews Drug Discovery", short_name: "Nat Rev Drug Discov", issn: "1474-1776", eissn: "1474-1784", pubmed_ta: "Nat Rev Drug Discov", tier: 1}
+  - {id: nature-reviews-clinical-oncology, name: "Nature Reviews Clinical Oncology", short_name: "Nat Rev Clin Oncol", issn: "1759-4758", eissn: "1759-4774", pubmed_ta: "Nat Rev Clin Oncol", tier: 1}
+  - {id: nature-reviews-cancer, name: "Nature Reviews Cancer", short_name: "Nat Rev Cancer", issn: "1474-175X", eissn: "1474-1768", pubmed_ta: "Nat Rev Cancer", tier: 1}
+  - {id: nature-reviews-disease-primers, name: "Nature Reviews Disease Primers", short_name: "Nat Rev Dis Primers", issn: "2056-676X", eissn: "2056-676X", pubmed_ta: "Nat Rev Dis Primers", tier: 1}
+  - {id: lancet-respiratory-medicine, name: "The Lancet Respiratory Medicine", short_name: "Lancet Respir Med", issn: "2213-2600", eissn: "2213-2619", pubmed_ta: "Lancet Respir Med", tier: 1}
+  - {id: lancet-diabetes-endocrinology, name: "The Lancet Diabetes & Endocrinology", short_name: "Lancet Diabetes Endocrinol", issn: "2213-8587", eissn: "2213-8595", pubmed_ta: "Lancet Diabetes Endocrinol", tier: 1}
+  - {id: cancer-discovery, name: "Cancer Discovery", short_name: "Cancer Discov", issn: "2159-8274", eissn: "2159-8290", pubmed_ta: "Cancer Discov", tier: 1}
+  - {id: journal-clinical-oncology, name: "Journal of Clinical Oncology", short_name: "J Clin Oncol", issn: "0732-183X", eissn: "1527-7755", pubmed_ta: "J Clin Oncol", tier: 1}
+  - {id: lancet-public-health, name: "The Lancet Public Health", short_name: "Lancet Public Health", issn: "2468-2667", eissn: "2468-2667", pubmed_ta: "Lancet Public Health", tier: 1}

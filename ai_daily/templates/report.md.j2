@@ -1,0 +1,27 @@
+# AI 每日简报｜{{ date }}
+
+> 数据说明：本期共收录主清单 {{ total_main }} 条（前沿动态 {{ frontier|length }} 条、论文精选 {{ papers|length }} 篇{% if github_items %}、GitHub 热门项目 1 组含 {{ github_items|length }} 个仓库{% endif %}）{% if vulns %}，另附安全与漏洞情报 {{ vulns|length }} 条{% endif %}。{% if failed_sources %}部分源当日不可用已自动跳过（{{ failed_sources|length }} 个）。{% endif %}{% if dropped_count %}前置审查剔除 {{ dropped_count }} 条。{% endif %}
+{% if frontier %}
+## 一、前沿动态
+{% for item in frontier %}
+{{ loop.index }}. [{{ item.title_zh }}]({{ item.url }})
+{{ item.summary_zh }}
+{% endfor %}{% endif %}{% if papers %}
+## 二、论文精选
+{% for item in papers %}
+{{ loop.index }}. [{{ item.title_zh }}]({{ item.url }})
+{{ item.summary_zh }}
+{% endfor %}{% endif %}{% if github_items %}
+## 三、GitHub 热门 AI 项目
+{% for item in github_items %}
+{{ loop.index }}. [{{ item.full_name }}]({{ item.url }}){% if item.stars %}（⭐ {{ item.stars }}{% if item.language %} · {{ item.language }}{% endif %}）{% elif item.language %}（{{ item.language }}）{% endif %}：{{ item.summary_zh }}
+{% endfor %}{% endif %}{% if vulns %}
+## 四、安全与漏洞情报
+{% for item in vulns %}
+V{{ loop.index }}. [{{ item.title_zh }}]({{ item.url }})
+- 是什么：{{ item.what_zh }}
+- 影响范围：{{ item.affected_zh }}
+- 严重度：{{ item.severity_zh }}
+- 在野利用：{{ item.exploited_zh }}
+- 修复建议：{{ item.remediation_zh }}
+{% endfor %}{% endif %}

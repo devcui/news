@@ -500,15 +500,18 @@ async def collect_github_ai(
 
     queries = [
         (
-            f'(llm OR agent OR reasoning OR multimodal OR diffusion OR transformer OR "machine learning" '
-            f'OR "reinforcement learning" OR vlm OR robotics OR mcp OR rag) in:name,description,topics '
-            f'created:>{since} stars:>20',
-            80,
+            f'llm OR agent OR reasoning OR "machine learning" in:name,description,topics '
+            f'created:>{since} stars:>20 archived:false',
+            60,
         ),
         (
-            f'(llm OR agent OR reasoning OR multimodal OR diffusion OR transformer OR "machine learning" '
-            f'OR "deep learning" OR robotics OR benchmark OR inference OR finetuning) in:name,description,topics '
-            f'created:>{since_ext} pushed:>{since_push} stars:>80',
+            f'multimodal OR diffusion OR "deep learning" OR robotics in:name,description,topics '
+            f'created:>{since} stars:>15 archived:false',
+            40,
+        ),
+        (
+            f'llm OR agent OR "machine learning" OR benchmark in:name,description,topics '
+            f'created:>{since_ext} pushed:>{since_push} stars:>80 archived:false',
             60,
         ),
     ]

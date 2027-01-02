@@ -143,9 +143,11 @@ async def test_collect_vulns_kev_fallback_to_cisa_gov():
 @respx.mock
 async def test_collect_github_ai_dedupes_filters_and_sorts():
     call_count = {"n": 0}
+    seen_queries: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         call_count["n"] += 1
+        seen_queries.append(request.url.params.get("q", ""))
         if call_count["n"] == 1:
             return httpx.Response(
                 200,
@@ -181,31 +183,33 @@ async def test_collect_github_ai_dedupes_filters_and_sorts():
                     ]
                 },
             )
-        return httpx.Response(
-            200,
-            json={
-                "items": [
-                    {
-                        "full_name": "org/agent-kit",
-                        "html_url": "https://github.com/org/agent-kit",
-                        "description": "Multi-agent LLM workflow framework",
-                        "stargazers_count": 500,
-                        "language": "Python",
-                        "topics": ["llm", "agent"],
-                        "created_at": "2026-12-10T00:00:00Z",
-                    },
-                    {
-                        "full_name": "org/reasoning-lab",
-                        "html_url": "https://github.com/org/reasoning-lab",
-                        "description": "Open-weight reasoning benchmark and GRPO trainer",
-                        "stargazers_count": 1200,
-                        "language": "Python",
-                        "topics": ["reasoning", "grpo", "llm"],
-                        "created_at": "2026-12-01T00:00:00Z",
-                    },
-                ]
-            },
-        )
+        if call_count["n"] == 2:
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "full_name": "org/agent-kit",
+                            "html_url": "https://github.com/org/agent-kit",
+                            "description": "Multi-agent LLM workflow framework",
+                            "stargazers_count": 500,
+                            "language": "Python",
+                            "topics": ["llm", "agent"],
+                            "created_at": "2026-12-10T00:00:00Z",
+                        },
+                        {
+                            "full_name": "org/reasoning-lab",
+                            "html_url": "https://github.com/org/reasoning-lab",
+                            "description": "Open-weight reasoning benchmark and GRPO trainer",
+                            "stargazers_count": 1200,
+                            "language": "Python",
+                            "topics": ["reasoning", "grpo", "llm"],
+                            "created_at": "2026-12-01T00:00:00Z",
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"items": []})
 
     respx.get("https://api.github.com/search/repositories").mock(side_effect=handler)
     ai_re = _build_ai_matcher({"ai_keywords": {"ascii": ["AI", "LLM", "agent", "reasoning", "GRPO"], "cjk": []}})
@@ -218,5 +222,6 @@ async def test_collect_github_ai_dedupes_filters_and_sorts():
             timeout_s=5.0,
         )
     assert err is None
-    assert call_count["n"] == 2
+    assert call_count["n"] == 3
+    assert all(q.count(" OR ") <= 5 for q in seen_queries)
     assert [it.full_name for it in items] == ["org/reasoning-lab", "org/agent-kit"]

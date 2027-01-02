@@ -3,6 +3,7 @@
 > 数据说明：本期共收录 {{ items|length }} 篇（顶刊论文 {{ paper_count }} 篇、医疗科技新闻 {{ news_count }} 条）；论文来自 37 本白名单期刊的 Europe PMC / PubMed / OpenAlex 汇总。{% if failed_sources %}部分源当日不可用已自动跳过（{{ failed_sources|length }} 个）。{% endif %}{% if dropped_count %}前置审查剔除 {{ dropped_count }} 条。{% endif %}不提供个人诊断、用药或治疗建议。
 
 ## 本期清单
+
 {% for item in items %}
 ### {{ loop.index }}. [{{ item.title_zh }}]({{ item.url }})
 
@@ -12,4 +13,5 @@
 - **发布时间**：{{ item.published_date or "近期" }}
 - **核心内容**：{{ item.summary_zh }}
 - **为什么值得关注**：{{ item.why_zh }}
+
 {% endfor %}

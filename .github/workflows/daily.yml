@@ -2,8 +2,8 @@ name: Daily AI News
 
 on:
   schedule:
-    # 22:00 UTC = 06:00 Asia/Shanghai
-    - cron: '0 22 * * *'
+    # 21:30 UTC = 05:30 Asia/Shanghai (off top-of-the-hour to reduce queue drops)
+    - cron: '30 21 * * *'
   workflow_dispatch:
     inputs:
       date:

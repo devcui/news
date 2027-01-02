@@ -2,8 +2,8 @@ name: Medical Daily Brief
 
 on:
   schedule:
-    # 23:00 UTC = 07:00 Asia/Shanghai
-    - cron: '0 23 * * *'
+    # 21:35 UTC = 05:35 Asia/Shanghai (5 min after AI to avoid git push & API contention)
+    - cron: '35 21 * * *'
   workflow_dispatch:
     inputs:
       date:

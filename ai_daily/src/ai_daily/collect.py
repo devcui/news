@@ -25,6 +25,15 @@ logger = logging.getLogger(__name__)
 TAG_STRIP_RE = re.compile(r"<[^>]+>")
 HREF_RE = re.compile(r'href=["\'](https?://[^"\']+)["\']', re.I)
 ARXIV_ID_RE = re.compile(r"([0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[a-z]{2})?/[0-9]{7})(?:v\d+)?", re.I)
+RESEARCH_FRONTIER_RE = re.compile(
+    r"\b(?:reasoning|test-time|reinforcement learning|rlhf|rlvr|grpo|dpo|agent|agentic|multi-agent|"
+    r"world model|embodied|vla|multimodal|diffusion|flow matching|mixture of experts|moe|"
+    r"attention|kv cache|quantization|post-training|alignment|mechanistic|interpretability|"
+    r"benchmark|evaluation|scaling law|synthetic data|theorem|formal verification|code generation|"
+    r"long-context|sparse|distillation|speculative decoding|protein|scientific)\b",
+    re.I,
+)
+STRONG_HTML_AI_RE = re.compile(r"\b(?:llm|agent|model|diffusion|benchmark|inference|mcp|rag)\b", re.I)
 AI_VULN_KEYWORDS = re.compile(
     r"\b(?:llm|openai|anthropic|langchain|langgraph|litellm|llama|ollama|vllm|pytorch|tensorflow|"
     r"transformers|huggingface|gradio|streamlit|dify|comfyui|mlflow|ray|triton|onnx|chromadb|"
@@ -470,41 +479,74 @@ async def collect_github_ai(
     cfg: dict[str, Any],
     *,
     report_date: date,
-    readme_max_chars: int,
-    timeout_s: float,
+    readme_max_chars: int = 3000,
+    timeout_s: float = 12.0,
+    ai_re: re.Pattern[str] | None = None,
 ) -> tuple[str, list[RawCandidate], str | None]:
+    del readme_max_chars  # READMEs are enriched post-dedupe via enrich_github_readmes()
     if not cfg.get("enabled", True):
         return "github", [], None
     days = int(cfg.get("days", 14))
-    limit = int(cfg.get("limit", 20))
+    extended_days = int(cfg.get("extended_days", 60))
+    pushed_days = int(cfg.get("pushed_days", 7))
+    candidate_limit = int(cfg.get("candidate_limit", max(int(cfg.get("limit", 20)), 120)))
     since = (report_date - timedelta(days=days)).isoformat()
+    since_ext = (report_date - timedelta(days=extended_days)).isoformat()
+    since_push = (report_date - timedelta(days=pushed_days)).isoformat()
     token = os.getenv("GITHUB_TOKEN", "").strip()
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ai-daily/2.0"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    items: list[RawCandidate] = []
-    try:
-        data = await fetch_json(
-            client,
-            "https://api.github.com/search/repositories",
-            params={
-                "q": f'ai OR llm OR agent OR "machine learning" in:name,description,topics created:>{since} stars:>15',
-                "sort": "stars",
-                "order": "desc",
-                "per_page": min(limit, 30),
-            },
-            headers=headers,
-            timeout=max(timeout_s, 20.0),
-        )
-        for repo in data.get("items") or []:
-            full_name = str(repo.get("full_name") or "").strip()
-            html_url = str(repo.get("html_url") or "").strip()
-            if not full_name or not html_url:
-                continue
-            desc = str(repo.get("description") or "").strip()
-            items.append(
-                RawCandidate(
+    queries = [
+        (
+            f'(llm OR agent OR reasoning OR multimodal OR diffusion OR transformer OR "machine learning" '
+            f'OR "reinforcement learning" OR vlm OR robotics OR mcp OR rag) in:name,description,topics '
+            f'created:>{since} stars:>20',
+            80,
+        ),
+        (
+            f'(llm OR agent OR reasoning OR multimodal OR diffusion OR transformer OR "machine learning" '
+            f'OR "deep learning" OR robotics OR benchmark OR inference OR finetuning) in:name,description,topics '
+            f'created:>{since_ext} pushed:>{since_push} stars:>80',
+            60,
+        ),
+    ]
+
+    by_name: dict[str, RawCandidate] = {}
+    any_ok = False
+    for q_str, per_page in queries:
+        try:
+            data = await fetch_json(
+                client,
+                "https://api.github.com/search/repositories",
+                params={
+                    "q": q_str,
+                    "sort": "stars",
+                    "order": "desc",
+                    "per_page": per_page,
+                },
+                headers=headers,
+                timeout=max(timeout_s, 20.0),
+            )
+            any_ok = True
+            for repo in data.get("items") or []:
+                full_name = str(repo.get("full_name") or "").strip()
+                html_url = str(repo.get("html_url") or "").strip()
+                if not full_name or not html_url:
+                    continue
+                key = full_name.lower()
+                if key in by_name:
+                    continue
+                desc = str(repo.get("description") or "").strip()
+                topics = " ".join(str(t) for t in repo.get("topics") or [])
+                language = repo.get("language")
+                match_blob = f"{full_name} {desc} {topics}"
+                if ai_re is not None and not ai_re.search(match_blob):
+                    continue
+                if str(language or "").lower() == "html" and not STRONG_HTML_AI_RE.search(match_blob):
+                    continue
+                by_name[key] = RawCandidate(
                     id=f"gh-{full_name.replace('/', '_')}",
                     kind="github",
                     source_id="github-search",
@@ -517,31 +559,42 @@ async def collect_github_ai(
                     summary=desc,
                     stars=int(repo.get("stargazers_count") or 0),
                     heat=float(repo.get("stargazers_count") or 0),
-                    language=repo.get("language"),
+                    language=language,
                     published_at=_parse_dt(repo.get("created_at")),
                     source_type="github-api",
                 )
-            )
-    except Exception as exc:
-        logger.warning("GitHub Search API failed: %s", exc)
-        if not cfg.get("fallback_trending", True):
-            return "github", [], "api:github"
+        except Exception as exc:
+            logger.warning("GitHub Search API query failed: %s", exc)
 
-    # Enrich top GitHub repos with README snippets concurrently
-    if items:
-        sem = asyncio.Semaphore(5)
+    items = sorted(by_name.values(), key=lambda x: x.stars, reverse=True)[:candidate_limit]
+    if not items and not any_ok:
+        return "github", [], "api:github"
+    return "github", items, None if items else "api:github"
 
+
+async def enrich_github_readmes(
+    items: list[RawCandidate],
+    *,
+    max_chars: int = 3000,
+    concurrency: int = 5,
+) -> None:
+    targets = [it for it in items if it.full_name]
+    if not targets:
+        return
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "ai-daily/2.0"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    sem = asyncio.Semaphore(concurrency)
+    async with httpx.AsyncClient(follow_redirects=True) as client:
         async def _enrich(repo_item: RawCandidate) -> None:
-            if not repo_item.full_name:
-                return
+            assert repo_item.full_name is not None
             async with sem:
-                readme = await _fetch_repo_readme(client, repo_item.full_name, headers, readme_max_chars)
+                readme = await _fetch_repo_readme(client, repo_item.full_name, headers, max_chars)
                 if readme:
-                    repo_item.summary = f"{repo_item.summary}\nREADME: {readme}".strip()[:readme_max_chars]
+                    repo_item.summary = f"{repo_item.summary}\nREADME: {readme}".strip()[:max_chars]
 
-        await asyncio.gather(*[_enrich(it) for it in items[:limit]], return_exceptions=True)
-
-    return "github", items[:limit], None if items else "api:github"
+        await asyncio.gather(*[_enrich(it) for it in targets], return_exceptions=True)
 
 
 def _cvss_severity(score: float | None, raw: str = "") -> str:
@@ -847,7 +900,13 @@ def score_candidates(items: list[RawCandidate], cfg: dict[str, Any], *, now: dat
     w = cfg.get("weights") or {}
     type_w = w.get("type_weights") or {"frontier": 1.0, "paper": 1.0}
     fs = w.get("frontier_signals") or {"heat": 0.34, "freshness": 0.24, "summary": 0.22, "source_quality": 0.20}
-    ps = w.get("paper_signals") or {"hf_upvotes": 0.32, "freshness": 0.28, "summary": 0.22, "source_type": 0.18}
+    ps = w.get("paper_signals") or {
+        "hf_upvotes": 0.25,
+        "source_type": 0.15,
+        "freshness": 0.25,
+        "research_signal": 0.20,
+        "summary": 0.15,
+    }
     lang_m = w.get("language_multipliers") or {"en": 1.0, "zh": 1.05, "ja": 1.05, "ko": 1.05}
     hl = w.get("freshness_half_life_hours") or {"frontier": 30.0, "paper": 48.0}
     feed_q = {f["id"]: float(f.get("quality", 0.72)) for f in cfg.get("feeds") or []}
@@ -862,14 +921,17 @@ def score_candidates(items: list[RawCandidate], cfg: dict[str, Any], *, now: dat
             age_hours = max(0.0, (now - dt).total_seconds() / 3600.0)
         if item.kind == "paper":
             up_n = math.log1p(min(item.hf_upvotes, 100)) / math.log1p(100) if item.hf_upvotes > 0 else 0.0
+            st_n = 1.0 if item.source_type == "hf-daily" else 0.0
             fresh_n = 2.0 ** (-age_hours / float(hl.get("paper", 48.0)))
             sum_n = min(1.0, len(item.summary) / 1200.0)
-            st_n = 1.0 if item.source_type == "hf-daily" else 0.65
+            hits = {m.lower() for m in RESEARCH_FRONTIER_RE.findall(f"{item.title} {item.summary}")}
+            research_n = min(1.0, len(hits) / 3.0)
             raw_score = (
-                ps.get("hf_upvotes", 0.32) * up_n
-                + ps.get("freshness", 0.28) * fresh_n
-                + ps.get("summary", 0.22) * sum_n
-                + ps.get("source_type", 0.18) * st_n
+                ps.get("hf_upvotes", 0.25) * up_n
+                + ps.get("source_type", 0.15) * st_n
+                + ps.get("freshness", 0.25) * fresh_n
+                + ps.get("research_signal", 0.20) * research_n
+                + ps.get("summary", 0.15) * sum_n
             )
             item.score = 100.0 * float(type_w.get("paper", 1.0)) * raw_score
         else:
@@ -916,6 +978,7 @@ async def collect_all(cfg: dict[str, Any], report_date: date) -> CollectionResul
             report_date=report_date,
             readme_max_chars=int(limits.get("github_readme_max_chars", 3000)),
             timeout_s=timeout_s,
+            ai_re=ai_re,
         )
         vuln_task = collect_vulns(
             client,

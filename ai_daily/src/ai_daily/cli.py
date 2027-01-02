@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from ai_daily.collect import collect_all
+from ai_daily.collect import collect_all, enrich_github_readmes
 from ai_daily.dedupe import (
     ThreeLayerDeduplicator,
     load_history,
@@ -109,49 +109,61 @@ async def _cmd_run(args: argparse.Namespace) -> int:
     clean_github = deduper.dedupe_candidates(collected.github_items, use_embeddings=False)
     clean_vulns = deduper.dedupe_vulns(collected.vulns)
 
-    # Combine frontier + papers competing dynamically for up to target_main_items (-1 if GitHub bundle exists)
-    max_github = int(limits.get("max_github_items", 20))
-    selected_github = clean_github[:max_github]
-    target_main = int(limits.get("target_main_items", 100))
-    main_budget = max(0, target_main - (1 if selected_github else 0))
-    reserve_main = int(limits.get("reserve_main", 30))
-    max_vulns = int(limits.get("max_vulns", 30))
-    reserve_vulns = int(limits.get("reserve_vulns", 15))
+    # Researcher-first soft quotas: Papers (50) -> GitHub Top 20 (20) -> Curated AI News (30)
+    target_papers = int(limits.get("target_papers", 50))
+    target_github = int(limits.get("target_github", limits.get("max_github_items", 20)))
+    target_frontier = int(limits.get("target_frontier", 30))
+    reserve_papers = int(limits.get("reserve_papers", 15))
+    reserve_github = int(limits.get("reserve_github", 10))
+    reserve_frontier = int(limits.get("reserve_frontier", 15))
+    max_vulns = int(limits.get("max_vulns", 20))
+    reserve_vulns = int(limits.get("reserve_vulns", 10))
 
-    pool = sorted([*clean_frontier, *clean_papers], key=lambda x: x.score, reverse=True)
-    main_pool = pool[: main_budget + reserve_main]
+    paper_pool = clean_papers[: target_papers + reserve_papers]
+    github_pool = clean_github[: target_github + reserve_github]
+    # Allow up to +20 extra frontier candidates for weekend cross-fill when arXiv has fewer new papers
+    frontier_pool = clean_frontier[: target_frontier + reserve_frontier + 20]
     vuln_pool = clean_vulns[: max_vulns + reserve_vulns]
+
+    # Enrich GitHub READMEs ONLY for fresh post-dedupe candidates
+    if github_pool:
+        await enrich_github_readmes(
+            github_pool,
+            max_chars=int(limits.get("github_readme_max_chars", 3000)),
+        )
 
     llm = DeepSeekClient()
     moderator = LexiconModerator(repo, lexicon_cfg)
 
-    scan_main = [(it.id, f"{it.title}\n{it.summary}") for it in main_pool]
-    scan_gh = [(it.id, f"{it.full_name or it.title}\n{it.summary}") for it in selected_github]
+    scan_papers = [(it.id, f"{it.title}\n{it.summary}") for it in paper_pool]
+    scan_gh = [(it.id, f"{it.full_name or it.title}\n{it.summary}") for it in github_pool]
+    scan_frontier = [(it.id, f"{it.title}\n{it.summary}") for it in frontier_pool]
     scan_vulns = [(v.id, f"{v.title}\n{v.summary}") for v in vuln_pool]
 
     kept_ids, dropped_ids = await moderator.filter_items(
-        [*scan_main, *scan_gh, *scan_vulns],
+        [*scan_papers, *scan_gh, *scan_frontier, *scan_vulns],
         judge=llm if llm.configured else None,
     )
     dropped_count = len(dropped_ids)
 
-    surviving_main = [it for it in main_pool if it.id in kept_ids][:main_budget]
-    sel_frontier = [it for it in surviving_main if it.kind == "frontier"]
-    sel_papers = [it for it in surviving_main if it.kind == "paper"]
-    sel_github = [it for it in selected_github if it.id in kept_ids]
+    sel_papers = [it for it in paper_pool if it.id in kept_ids][:target_papers]
+    sel_github = [it for it in github_pool if it.id in kept_ids][:target_github]
+    paper_shortfall = max(0, target_papers - len(sel_papers))
+    frontier_budget = target_frontier + min(20, paper_shortfall)
+    sel_frontier = [it for it in frontier_pool if it.id in kept_ids][:frontier_budget]
     sel_vulns = [v for v in vuln_pool if v.id in kept_ids][:max_vulns]
 
-    total_candidates = len(sel_frontier) + len(sel_papers) + len(sel_github) + len(sel_vulns)
+    total_candidates = len(sel_papers) + len(sel_github) + len(sel_frontier) + len(sel_vulns)
     if total_candidates == 0:
         logger.warning("0 surviving AI items for %s; skipping report and WeChat draft.", report_date_str)
         _write_github_output("published_items", "0")
         return 0
 
     logger.info(
-        "Summarizing frontier=%d, papers=%d, github=%d, vulns=%d (pre-dropped=%d)...",
-        len(sel_frontier),
+        "Summarizing papers=%d, github=%d, frontier=%d, vulns=%d (pre-dropped=%d)...",
         len(sel_papers),
         len(sel_github),
+        len(sel_frontier),
         len(sel_vulns),
         dropped_count,
     )

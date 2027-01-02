@@ -2,12 +2,17 @@ timezone: Asia/Shanghai
 
 limits:
   target_main_items: 100
+  target_papers: 50
+  target_github: 20
+  target_frontier: 30
   max_github_items: 20
-  max_vulns: 30
-  reserve_main: 30
-  reserve_vulns: 15
+  max_vulns: 20
+  reserve_papers: 15
+  reserve_github: 10
+  reserve_frontier: 15
+  reserve_vulns: 10
   news_lookback_days: 7
-  paper_lookback_days: 3
+  paper_lookback_days: 4
   vuln_lookback_days: 7
   dedupe_window_days: 30
   request_timeout_s: 12.0
@@ -36,10 +41,11 @@ weights:
     summary: 0.22
     source_quality: 0.20
   paper_signals:
-    hf_upvotes: 0.32
-    freshness: 0.28
-    summary: 0.22
-    source_type: 0.18
+    hf_upvotes: 0.25
+    source_type: 0.15
+    freshness: 0.25
+    research_signal: 0.20
+    summary: 0.15
   language_multipliers:
     en: 1.0
     zh: 1.05
@@ -127,16 +133,16 @@ ai_keywords:
 structured_sources:
   hackernews:
     enabled: true
-    min_points: 25
+    min_points: 50
     hours: 48
-    limit: 30
-    quality: 0.94
+    limit: 25
+    quality: 0.90
   lobsters:
     enabled: true
     limit: 25
     quality: 0.74
   devto:
-    enabled: true
+    enabled: false
     tag: ai
     top_days: 2
     limit: 20
@@ -144,15 +150,18 @@ structured_sources:
   hf_papers:
     enabled: true
     days: 3
-    limit: 60
+    limit: 80
   arxiv:
     enabled: true
-    categories: [cs.AI, cs.CL, cs.LG, cs.CV, cs.RO]
-    max_results: 120
+    categories: [cs.AI, cs.CL, cs.LG, cs.CV, cs.RO, stat.ML]
+    max_results: 200
   github:
     enabled: true
     days: 14
+    extended_days: 60
+    pushed_days: 7
     limit: 20
+    candidate_limit: 120
     fallback_trending: true
   vulns:
     cisa_kev: true
@@ -328,79 +337,25 @@ feeds:
     url: https://www.qbitai.com/feed
     lang: zh
     kind: media
-    limit: 10
+    limit: 4
     lookback_days: 7
     filter: none
     quality: 0.80
-  - id: v2ex
-    name: V2EX
-    url: https://www.v2ex.com/index.xml
-    lang: zh
-    kind: forum
-    limit: 6
-    lookback_days: 7
-    filter: ai
-    quality: 0.62
-  - id: sspai
-    name: 少数派
-    url: https://sspai.com/feed
-    lang: zh
-    kind: blog
-    limit: 4
-    lookback_days: 14
-    filter: ai
-    quality: 0.68
-  - id: ifanr
-    name: 爱范儿
-    url: https://www.ifanr.com/feed
-    lang: zh
-    kind: media
-    limit: 5
-    lookback_days: 7
-    filter: ai
-    quality: 0.72
   - id: leiphone
     name: 雷峰网
     url: https://www.leiphone.com/feed
     lang: zh
     kind: media
-    limit: 5
+    limit: 4
     lookback_days: 7
     filter: ai
     quality: 0.72
-  - id: tmtpost
-    name: 钛媒体
-    url: https://www.tmtpost.com/rss.xml
-    lang: zh
-    kind: media
-    limit: 5
-    lookback_days: 7
-    filter: ai
-    quality: 0.68
-  - id: zenn-ai
-    name: Zenn AI トピック
-    url: https://zenn.dev/topics/ai/feed
-    lang: ja
-    kind: forum
-    limit: 8
-    lookback_days: 7
-    filter: none
-    quality: 0.68
-  - id: hatena-it
-    name: はてなブックマーク IT
-    url: https://b.hatena.ne.jp/hotentry/it.rss
-    lang: ja
-    kind: forum
-    limit: 6
-    lookback_days: 4
-    filter: ai
-    quality: 0.68
   - id: publickey
     name: Publickey
     url: https://www.publickey1.jp/atom.xml
     lang: ja
     kind: media
-    limit: 4
+    limit: 3
     lookback_days: 7
     filter: ai
     quality: 0.72
@@ -409,7 +364,7 @@ feeds:
     url: https://rss.itmedia.co.jp/rss/2.0/aiplus.xml
     lang: ja
     kind: media
-    limit: 5
+    limit: 3
     lookback_days: 7
     filter: none
     quality: 0.72
@@ -418,37 +373,19 @@ feeds:
     url: https://ainow.ai/feed/
     lang: ja
     kind: media
-    limit: 5
+    limit: 3
     lookback_days: 7
     filter: none
     quality: 0.72
-  - id: qiita-ai
-    name: Qiita AI
-    url: https://qiita.com/tags/ai/feed
-    lang: ja
-    kind: forum
-    limit: 5
-    lookback_days: 7
-    filter: none
-    quality: 0.68
   - id: geeknews
     name: GeekNews
     url: https://news.hada.io/rss/news
     lang: ko
     kind: forum
-    limit: 8
+    limit: 5
     lookback_days: 5
     filter: ai
     quality: 0.72
-  - id: byline
-    name: Byline Network
-    url: https://byline.network/feed/
-    lang: ko
-    kind: media
-    limit: 4
-    lookback_days: 7
-    filter: ai
-    quality: 0.66
   - id: kakao-tech
     name: Kakao Tech
     url: https://tech.kakao.com/feed/
@@ -467,12 +404,3 @@ feeds:
     lookback_days: 21
     filter: ai
     quality: 0.68
-  - id: zdnet-kr
-    name: ZDNet Korea
-    url: https://feeds.feedburner.com/zdkorea
-    lang: ko
-    kind: media
-    limit: 5
-    lookback_days: 7
-    filter: ai
-    quality: 0.66

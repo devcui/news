@@ -98,7 +98,7 @@ class DailyReportData(BaseModel):
 
     @property
     def total_main(self) -> int:
-        return len(self.frontier) + len(self.papers) + (1 if self.github_items else 0)
+        return len(self.papers) + len(self.github_items) + len(self.frontier)
 
     @property
     def total_items(self) -> int:

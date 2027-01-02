@@ -47,7 +47,7 @@ def load_sepia_writing_guide(repo_root: Path) -> str:
 def build_system_prompt(repo_root: Path) -> str:
     sepia_guide = load_sepia_writing_guide(repo_root)
     return (
-        "你是《AI 每日简报》的资深科技编辑。请严格依据提供的材料编写自然、克制、信息密度高的简体中文摘要。\n"
+        "你是《AI 每日简报》的资深科研与技术编辑，面向创新型 AI 科研人员、算法工程师与前沿技术探索者。请严格依据提供的材料编写自然、克制、信息密度高的简体中文摘要。\n"
         "硬规则：\n"
         "1. 只使用输入材料中的事实、数字、版本、主体与结论，严禁编造或补全材料未提及的数据。\n"
         "2. 禁止在输出 JSON 字段中写入任何 URL（链接由程序统一拼接）。\n"
@@ -123,17 +123,33 @@ async def summarize_entries(
 ) -> tuple[list[SummarizedItem], list[SummarizedItem], list[SummarizedGithubItem], list[SummarizedVuln]]:
     system = build_system_prompt(repo_root)
 
-    def _entry_prompt(batch: list[dict[str, Any]]) -> str:
+    def _paper_prompt(batch: list[dict[str, Any]]) -> str:
         lines = [
-            "请为以下每条 AI 新闻或论文生成中文标题和摘要。",
-            "要求：title_zh 简明准确（专有名词可保留英文）；summary_zh 用 2-5 句自然中文（约 100-220 字），"
-            "至少包含 2 个材料里的具体事实/数字/方法，并点明为什么值得关注或影响谁。不要写 URL。",
+            "请为以下每篇 AI 科研论文生成面向科研人员的中文标题和摘要。",
+            "要求：title_zh 简明准确（保留关键英文缩写/模型名/方法名）；"
+            "summary_zh 用 2-4 句自然中文（约 110-220 字），清晰说明：(1) 针对什么核心问题或瓶颈，(2) 提出的关键方法/架构创新，(3) 材料给出的具体实验结果、指标或对比提升，(4) 适用边界或研究启发。不要写 URL。",
             '返回 JSON 格式：{"items":[{"id":"原样id","title_zh":"中文标题","summary_zh":"中文摘要"}]}',
             "",
         ]
         for row in batch:
             lines.append(
-                f"[id={row['id']}] ({row['kind']} | {row['source_name']}) {row['title']}\n"
+                f"[id={row['id']}] ({row['source_name']}) {row['title']}\n"
+                f"材料：{row['summary']}"
+            )
+            lines.append("")
+        return "\n".join(lines)
+
+    def _frontier_prompt(batch: list[dict[str, Any]]) -> str:
+        lines = [
+            "请为以下每条 AI 前沿动态生成面向科研与工程读者的中文标题和摘要。",
+            "要求：title_zh 简明准确（专有名词保留英文）；"
+            "summary_zh 用 2-4 句自然中文（约 100-200 字），聚焦模型能力变化、技术路线、评测/算力/开源生态或产业研究影响，至少包含 2 个材料里的具体事实/数字。不要写 URL。",
+            '返回 JSON 格式：{"items":[{"id":"原样id","title_zh":"中文标题","summary_zh":"中文摘要"}]}',
+            "",
+        ]
+        for row in batch:
+            lines.append(
+                f"[id={row['id']}] ({row['source_name']}) {row['title']}\n"
                 f"材料：{row['summary']}"
             )
             lines.append("")
@@ -141,8 +157,8 @@ async def summarize_entries(
 
     def _gh_prompt(batch: list[dict[str, Any]]) -> str:
         lines = [
-            "请为以下每个 GitHub AI 开源项目写一段中文介绍。",
-            "要求：summary_zh 用 2-3 句自然中文（约 70-140 字），说清是什么、技术特点/差异、热度或适用人群。不要写 URL。",
+            "请为以下每个 GitHub AI 开源项目写一段面向 AI 科研人员与开发者的中文介绍。",
+            "要求：summary_zh 用 2-3 句自然中文（约 70-140 字），说清项目定位、核心技术特点/实现机制，以及适合哪类科研或工程场景。不要写 URL。",
             '返回 JSON 格式：{"items":[{"id":"原样id","summary_zh":"中文介绍"}]}',
             "",
         ]
@@ -170,15 +186,23 @@ async def summarize_entries(
             lines.append("")
         return "\n".join(lines)
 
-    entry_payloads = [
+    paper_payloads = [
         {
             "id": it.id,
-            "kind": "论文" if it.kind == "paper" else "新闻",
             "source_name": it.source_name,
             "title": it.title,
             "summary": it.summary[:2200],
         }
-        for it in [*frontier, *papers]
+        for it in papers
+    ]
+    frontier_payloads = [
+        {
+            "id": it.id,
+            "source_name": it.source_name,
+            "title": it.title,
+            "summary": it.summary[:2200],
+        }
+        for it in frontier
     ]
     gh_payloads = [
         {
@@ -203,15 +227,16 @@ async def summarize_entries(
         for v in vulns
     ]
 
-    entry_map, gh_map, vuln_map = await asyncio.gather(
-        _run_batched(llm, system, entry_payloads, _entry_prompt, batch_size=batch_size, concurrency=concurrency),
+    paper_map, frontier_map, gh_map, vuln_map = await asyncio.gather(
+        _run_batched(llm, system, paper_payloads, _paper_prompt, batch_size=batch_size, concurrency=concurrency),
+        _run_batched(llm, system, frontier_payloads, _frontier_prompt, batch_size=batch_size, concurrency=concurrency),
         _run_batched(llm, system, gh_payloads, _gh_prompt, batch_size=batch_size, concurrency=concurrency),
         _run_batched(llm, system, vuln_payloads, _vuln_prompt, batch_size=batch_size, concurrency=concurrency),
     )
 
     sum_frontier: list[SummarizedItem] = []
     for it in frontier:
-        row = entry_map.get(it.id)
+        row = frontier_map.get(it.id)
         if not row or not str(row.get("title_zh") or "").strip() or not str(row.get("summary_zh") or "").strip():
             continue
         sum_frontier.append(
@@ -227,7 +252,7 @@ async def summarize_entries(
 
     sum_papers: list[SummarizedItem] = []
     for it in papers:
-        row = entry_map.get(it.id)
+        row = paper_map.get(it.id)
         if not row or not str(row.get("title_zh") or "").strip() or not str(row.get("summary_zh") or "").strip():
             continue
         sum_papers.append(

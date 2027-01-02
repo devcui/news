@@ -130,7 +130,9 @@ def split_atomic_blocks(markdown: str) -> list[str]:
 
     for line in lines:
         if unit_re.match(line) and current:
-            _flush()
+            non_empty = [ln for ln in current if ln.strip()]
+            if not (len(non_empty) == 1 and non_empty[0].startswith("## ")):
+                _flush()
         current.append(line)
     _flush()
     return blocks

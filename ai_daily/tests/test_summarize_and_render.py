@@ -62,13 +62,20 @@ async def test_summarize_bisects_around_refused_item_and_renders_4_sections():
     assert sv[0].severity_zh == "严重"
     assert sv[0].exploited_zh == "是"
 
-    md = render_report_markdown(
-        DailyReportData(date="2027-01-01", frontier=sf, papers=sp, github_items=sg, vulns=sv, dropped_count=1),
-        proj_root / "templates",
-    )
-    assert "## 一、前沿动态" in md
-    assert "## 二、论文精选" in md
-    assert "## 三、GitHub 热门 AI 项目" in md
+    report_data = DailyReportData(date="2027-01-01", frontier=sf, papers=sp, github_items=sg, vulns=sv, dropped_count=1)
+    assert report_data.total_main == len(sp) + len(sg) + len(sf)
+    md = render_report_markdown(report_data, proj_root / "templates")
+    assert "## 一、前沿论文精选" in md
+    assert "## 二、GitHub 热门 AI 开源项目 Top 20" in md
+    assert "## 三、AI 前沿动态与产业新闻" in md
     assert "## 四、安全与漏洞情报" in md
+    assert (
+        md.index("## 一、前沿论文精选")
+        < md.index("## 二、GitHub 热门 AI 开源项目 Top 20")
+        < md.index("## 三、AI 前沿动态与产业新闻")
+        < md.index("## 四、安全与漏洞情报")
+    )
+    assert "### 1. [" in md
+    assert "### V1. [" in md
     assert "https://openai.com/1" in md
     assert "https://example.com/bad" not in md
